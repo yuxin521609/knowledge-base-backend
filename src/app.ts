@@ -12,7 +12,7 @@ function success<T>(data: T) {
 export function buildApp(pool: Pool) {
   const app = Fastify({ logger: true })
   const origin = process.env.FRONTEND_ORIGIN
-  app.register(cors, { origin: origin ? origin.split(",") : false })
+  app.register(cors, { origin: origin ? origin.split(",") : false, methods: ["GET", "HEAD", "POST", "PATCH"] })
 
   app.setErrorHandler((error, _request, reply) => {
     const builtInStatus = error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500
