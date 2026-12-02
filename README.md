@@ -34,15 +34,17 @@ npx pnpm@10.28.0 dev
 
 | 业务 | 路径 |
 | --- | --- |
-| 概览和样例 | `GET /overview`、`GET /libraries`、`GET /questions/samples`、`GET /documents/sample-files`、`GET /factors` |
-| 知识单元 | `GET /units`、`GET /units/:id`、`POST /units`、`POST /units/:id/actions` |
-| 文档 | `GET /documents`、`GET /documents/:id`、`POST /documents`、`GET /documents/:id/file`、`POST /documents/:id/access-requests`、`POST /documents/:id/access-requests/:requester/decision`、`POST /documents/sync-published` |
-| 文档抽取 | `POST /documents/:id/extractions`、`PATCH /documents/:documentId/candidates/:candidateId`、`POST /documents/:id/complete` |
+| 概览和样例 | `GET /overview`、`POST /libraries/list-page`、`POST /questions/samples/list-page`、`POST /documents/sample-files/list-page`、`POST /factors/list-page` |
+| 知识单元 | `GET /units/filter-options`、`POST /units/list-page`、`POST /units/:id/detail`、`POST /units/add`、`POST /units/:id/actions` |
+| 文档 | `POST /documents/list-page`、`POST /documents/:id/detail`、`POST /documents/upload`、`POST /documents/:id/file/download`、`POST /documents/:id/access-requests`、`POST /documents/:id/access-requests/:requester/decision`、`POST /documents/sync-published` |
+| 文档抽取 | `POST /documents/:id/extractions`、`POST /documents/:documentId/candidates/:candidateId`、`POST /documents/:id/complete` |
 | 问答 | `POST /qa/ask`、`POST /qa/actions`、`POST /qa/supplements/:id/complete`、`POST /qa/supplements/:id/confirm` |
 | 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
-| 待办与运营 | `GET /todos`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`GET /operations/:list`、`POST /operations/tasks/:id/run` |
+| 待办与运营 | `POST /todos/list-page`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`POST /operations/:list/list-page`、`POST /operations/tasks/:id/run` |
 
-所有记录列表都使用 `page/pageSize`，从第 1 页开始，默认且最多每页 10 条。`GET /units`、`/documents`、`/todos`、`/libraries`、`/questions/samples`、`/documents/sample-files`、`/factors` 和 `/operations/:list` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`。知识和文档列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`/overview` 和 `/operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
+所有记录列表都通过 POST 请求体传入筛选条件及 `page/pageSize`，从第 1 页开始，默认且最多每页 10 条。`POST /units/list-page`、`/documents/list-page`、`/todos/list-page`、`/libraries/list-page`、`/questions/samples/list-page`、`/documents/sample-files/list-page`、`/factors/list-page` 和 `/operations/:list/list-page` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`。知识和文档列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`GET /overview` 和 `GET /operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
+
+知识筛选选项保存在 `knowledge_enum_options` 表，由 `GET /units/filter-options` 返回 `code` 和中文 `label`。`POST /units/list-page` 的 `type` 使用 `fact`、`mechanism`、`method`、`qa`、`case`，`source` 使用 `extracted`、`manual`、`workflow`；`lib` 使用 `pub`、`mine`、`other`，`level` 使用 `0`～`3`。筛选项均可传 `all`，返回的 `counts` 也以知识类型代码为键。`POST /units/add` 的 `type` 使用知识类型代码。后端按表中的 `stored_value` 查询已有中文数据，不需要迁移历史知识记录。
 
 上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 
@@ -60,6 +62,7 @@ npx pnpm@10.28.0 dev
 cd /opt/knowledge-base-backend
 git pull --ff-only
 npx --yes pnpm@10.28.0 install --frozen-lockfile
+npx --yes pnpm@10.28.0 migrate
 npx --yes pnpm@10.28.0 build
 npx --yes pnpm@10.28.0 test
 sudo systemctl restart knowledge-base-backend

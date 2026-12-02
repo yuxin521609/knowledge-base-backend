@@ -4,20 +4,21 @@ import type { Pool, PoolClient } from "pg"
 import { ApiError, authenticatedUser, type RoleCode } from "../auth.js"
 import { listUnitsPage } from "../units.js"
 import { listDocumentsPage } from "./documents.js"
+import { decodeUnitFilters, decodeUnitType, getUnitFilterOptions } from "./enums.js"
 import { paginate } from "./pagination.js"
 import * as service from "./service.js"
 import { withBusinessState } from "./storage.js"
 import type { ApiResponseData, CreateUnitInput, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
 
-type Method = "GET" | "POST" | "PATCH"
+type Method = "GET" | "POST"
 type Handler = (request: FastifyRequest, role: RoleCode) => Promise<ApiResponseData<unknown>>
 
 function params(request: FastifyRequest) {
   return request.params as Record<string, string>
 }
 
-function query(request: FastifyRequest) {
-  return request.query as Record<string, string>
+function requestFilters(request: FastifyRequest) {
+  return Object.fromEntries(Object.entries(body(request)).map(([key, value]) => [key, String(value)]))
 }
 
 function pageResponse<T>(items: T[], filters: Record<string, string>) {
@@ -58,33 +59,39 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const { libraries: _libraries, ...overview } = (await service.getOverviewApi(role)).data
     return { code: 0, data: overview, message: "操作成功" }
   })
-  add("GET", "knowledge/libraries", async (request, role) => pageResponse((await service.getOverviewApi(role)).data.libraries, query(request)))
-  add("GET", "knowledge/questions/samples", async request => pageResponse((await service.getQuestionsApi()).data, query(request)))
-  add("GET", "knowledge/documents/sample-files", async request => pageResponse((await service.getSampleFilesApi()).data, query(request)))
+  add("POST", "knowledge/libraries/list-page", async (request, role) => pageResponse((await service.getOverviewApi(role)).data.libraries, requestFilters(request)))
+  add("POST", "knowledge/questions/samples/list-page", async request => pageResponse((await service.getQuestionsApi()).data, requestFilters(request)))
+  add("POST", "knowledge/documents/sample-files/list-page", async request => pageResponse((await service.getSampleFilesApi()).data, requestFilters(request)))
   add("GET", "knowledge/taxonomy", () => service.getTaxonomyApi())
   add("GET", "knowledge/taxonomy/document-templates", () => service.getDocumentTypeTemplatesApi())
   add("POST", "knowledge/taxonomy/actions", (request, role) => service.manageTaxonomyApi({ ...body(request), role } as TaxonomyActionInput))
 
-  // 列表直接由 SQL 过滤和分页，避免事务快照加载全部知识单元。
-  app.get("/api/knowledge/units", async (request) => {
-    const user = await authenticatedUser(pool, request.headers.authorization)
-    return { code: 0, data: await listUnitsPage(pool, user.role, query(request)), message: "操作成功" }
+  app.get("/api/knowledge/units/filter-options", async (request) => {
+    await authenticatedUser(pool, request.headers.authorization)
+    return { code: 0, data: await getUnitFilterOptions(pool), message: "操作成功" }
   })
-  add("GET", "knowledge/units/:id", (request, role) => service.getKnowledgeUnitApi(params(request).id, role))
-  add("POST", "knowledge/units", (request, role) => {
+
+  // 列表直接由 SQL 过滤和分页，避免事务快照加载全部知识单元。
+  app.post("/api/knowledge/units/list-page", async (request) => {
+    const user = await authenticatedUser(pool, request.headers.authorization)
+    const filters = await decodeUnitFilters(pool, requestFilters(request))
+    return { code: 0, data: await listUnitsPage(pool, user.role, filters), message: "操作成功" }
+  })
+  add("POST", "knowledge/units/:id/detail", (request, role) => service.getKnowledgeUnitApi(params(request).id, role))
+  add("POST", "knowledge/units/add", async (request, role) => {
     const input = body(request)
-    if (!["事实结论", "因素机理", "分析方法", "问答对", "研判案例"].includes(String(input.type))
-      || ["title", "content", "src", "scope"].some(key => typeof input[key] !== "string")) throw new ApiError(400, "知识单元参数无效")
-    return service.createKnowledgeUnitApi({ ...input, role } as CreateUnitInput)
+    if (["title", "content", "src", "scope"].some(key => typeof input[key] !== "string")) throw new ApiError(400, "知识单元参数无效")
+    const type = await decodeUnitType(pool, input.type)
+    return service.createKnowledgeUnitApi({ ...input, type, role } as CreateUnitInput)
   })
   add("POST", "knowledge/units/:id/actions", (request, role) => service.runKnowledgeActionApi({ ...body(request), id: params(request).id, role } as UnitActionInput))
 
   // 文档目录在 PostgreSQL 内筛选分页，不通过业务快照加载全部文档和知识。
-  app.get("/api/knowledge/documents", async (request) => {
+  app.post("/api/knowledge/documents/list-page", async (request) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
-    return { code: 0, data: await listDocumentsPage(pool, user.role, query(request)), message: "操作成功" }
+    return { code: 0, data: await listDocumentsPage(pool, user.role, requestFilters(request)), message: "操作成功" }
   })
-  add("GET", "knowledge/documents/:id", (request, role) => service.getDocumentApi(params(request).id, role))
+  add("POST", "knowledge/documents/:id/detail", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests/:requester/decision", (request, role) => {
     const input = body(request)
@@ -93,7 +100,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   })
   add("POST", "knowledge/documents/sync-published", (_request, role) => service.syncPublishedDocumentsApi(role))
   add("POST", "knowledge/documents/:id/extractions", (request, role) => service.startExtractionApi(params(request).id, role, body(request).selectedTypes as KnowledgeType[] | undefined))
-  add("PATCH", "knowledge/documents/:documentId/candidates/:candidateId", (request, role) => service.reviewCandidateApi({ ...body(request), documentId: params(request).documentId, candidateId: params(request).candidateId, role } as Parameters<typeof service.reviewCandidateApi>[0]))
+  add("POST", "knowledge/documents/:documentId/candidates/:candidateId", (request, role) => service.reviewCandidateApi({ ...body(request), documentId: params(request).documentId, candidateId: params(request).candidateId, role } as Parameters<typeof service.reviewCandidateApi>[0]))
   add("POST", "knowledge/documents/:id/complete", (request, role) => service.completeExtractionApi(params(request).id, role))
 
   add("POST", "knowledge/qa/ask", (request, role) => service.askQuestionApi(body(request).question as string, role))
@@ -101,7 +108,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   add("POST", "knowledge/qa/supplements/:id/complete", (request, role) => service.completeSupplementApi({ ...body(request), id: params(request).id, role } as Parameters<typeof service.completeSupplementApi>[0]))
   add("POST", "knowledge/qa/supplements/:id/confirm", (request, role) => service.confirmSupplementApi({ ...body(request), id: params(request).id, role } as Parameters<typeof service.confirmSupplementApi>[0]))
 
-  add("GET", "knowledge/todos", async (request, role) => pageResponse((await service.getTodosApi(role)).data, query(request)))
+  add("POST", "knowledge/todos/list-page", async (request, role) => pageResponse((await service.getTodosApi(role)).data, requestFilters(request)))
   add("POST", "knowledge/todos/expert-mention", (request, role) => service.handleExpertMentionApi({ ...body(request), role } as Parameters<typeof service.handleExpertMentionApi>[0]))
   add("POST", "knowledge/taxonomy/tags/:name/decision", (request, role) => service.resolveTagApi({ ...body(request), name: params(request).name, role } as Parameters<typeof service.resolveTagApi>[0]))
   add("POST", "knowledge/access-requests/:key/decision", (request, role) => service.handleAccessApi({ ...body(request), key: params(request).key, role } as Parameters<typeof service.handleAccessApi>[0]))
@@ -109,12 +116,12 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const { kpis, taxonomy } = (await service.getOperationsApi(role)).data
     return { code: 0, data: { kpis, taxonomy }, message: "操作成功" }
   })
-  add("GET", "knowledge/operations/:list", async (request, role) => {
+  add("POST", "knowledge/operations/:list/list-page", async (request, role) => {
     const list = params(request).list
     if (!["rank", "tasks", "extensions", "taxonomyVersions", "typeRequests"].includes(list)) throw new ApiError(404, "运营列表不存在")
     const data = (await service.getOperationsApi(role)).data
     const ownLib = { fj: "福建", qz: "福建", md: "蒙东", cf: "蒙东", hq: "通用库", ex: "" }[role]
-    const filters = query(request)
+    const filters = requestFilters(request)
     const items: unknown[] = list === "extensions"
       ? data.extensions.filter(item => (role === "hq" || role === "ex" || item.prov === ownLib)
           && (!filters.status || item.st === filters.status)
@@ -123,10 +130,10 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     return pageResponse(items, filters)
   })
   add("POST", "knowledge/operations/tasks/:id/run", (request, role) => service.runOperationTaskApi(params(request).id, role))
-  add("GET", "knowledge/factors", async request => pageResponse((await service.getFactorsApi()).data, query(request)))
+  add("POST", "knowledge/factors/list-page", async request => pageResponse((await service.getFactorsApi()).data, requestFilters(request)))
 
   // 真正的上传内容与文档元数据在同一数据库事务提交。
-  app.post("/api/knowledge/documents", async (request) => {
+  app.post("/api/knowledge/documents/upload", async (request) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
     const fields: Record<string, string> = {}
     const tags: string[] = []
@@ -150,7 +157,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     }, user.username)
   })
 
-  app.get("/api/knowledge/documents/:id/file", async (request, reply) => {
+  app.post("/api/knowledge/documents/:id/file/download", async (request, reply) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
     const id = params(request).id
     const file = await withBusinessState(pool, async (client) => {

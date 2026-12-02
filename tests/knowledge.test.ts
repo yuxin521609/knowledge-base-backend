@@ -1,7 +1,57 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import type { Pool } from "pg"
+import { buildApp } from "../src/app.js"
+import { decodeUnitType } from "../src/knowledge/enums.js"
 import { paginate, parsePage } from "../src/knowledge/pagination.js"
 import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, syncPublishedDocumentsApi, withRequestState } from "../src/knowledge/service.js"
+
+test("带筛选参数的列表只接受 POST，并从请求体读取分页条件", async () => {
+  const queries: { sql: string, values: unknown[] }[] = []
+  const pool = { query: async (sql: string, values: unknown[] = []) => {
+    queries.push({ sql, values })
+    if (sql.includes("FROM sessions")) return { rows: [{ id: "u1", username: "admin02", role: "fj" }] }
+    if (sql.includes("FROM knowledge_enum_options") && sql.includes("AND code = $1")) return { rows: values[0] === "case" ? [{ stored_value: "研判案例" }] : [] }
+    if (sql.includes("FROM knowledge_enum_options")) return { rows: [
+      { category: "unit_type", code: "fact", label: "事实结论", stored_value: "事实结论" },
+      { category: "unit_source", code: "manual", label: "人工录入", stored_value: "人工录入" }
+    ] }
+    if (sql.includes("payload->'access'")) return { rows: [{ access: {}, expert_queue: [] }] }
+    if (sql.includes("GROUP BY data->>'type'")) return { rows: [{ type: "事实结论", count: "12" }] }
+    if (sql.includes("SELECT data FROM knowledge_units")) return { rows: [] }
+    if (sql.includes("SELECT count(*) AS total")) return { rows: [{ total: "12" }] }
+    if (sql.includes("SELECT d.data")) return { rows: [] }
+    throw new Error(`Unexpected query: ${sql}`)
+  } } as unknown as Pool
+  const app = buildApp(pool)
+  try {
+    const headers = { authorization: "Bearer test-token" }
+    const options = await app.inject({ method: "GET", url: "/api/knowledge/units/filter-options", headers })
+    assert.equal(options.statusCode, 200)
+    assert.deepEqual(options.json().data.unitType, [{ code: "fact", label: "事实结论" }])
+    const units = await app.inject({ method: "POST", url: "/api/knowledge/units/list-page", headers, payload: { type: "fact", source: "manual", keyword: "测试02", page: 2, pageSize: 10 } })
+    assert.equal(units.statusCode, 200)
+    assert.equal(units.json().data.page, 2)
+    assert.equal(units.json().data.total, 12)
+    assert.equal(units.json().data.counts.fact, 12)
+    assert(queries.some(query => query.sql.includes("strpos(") && query.values.includes("测试02")))
+    assert(queries.some(query => query.sql.includes("GROUP BY data->>'type'") && query.values.includes("人工录入")))
+    assert(queries.some(query => query.sql.includes("ORDER BY created_at") && query.values.includes(10)))
+    assert(queries.some(query => query.sql.includes("ORDER BY created_at") && query.values.includes("事实结论")))
+    assert.equal(await decodeUnitType(pool, "case"), "研判案例")
+    await assert.rejects(decodeUnitType(pool, "研判案例"), /枚举值无效/)
+
+    const documents = await app.inject({ method: "POST", url: "/api/knowledge/documents/list-page", headers, payload: { keyword: "测试02", page: 2, pageSize: 10 } })
+    assert.equal(documents.statusCode, 200)
+    assert.equal(documents.json().data.page, 2)
+    assert(queries.some(query => query.sql.includes("jsonb_array_elements") && query.values.includes("测试02")))
+
+    assert.equal((await app.inject({ method: "GET", url: "/api/knowledge/units?keyword=测试02", headers })).statusCode, 404)
+    assert.equal((await app.inject({ method: "GET", url: "/api/knowledge/documents?keyword=测试02", headers })).statusCode, 404)
+  } finally {
+    await app.close()
+  }
+})
 
 test("列表页码默认 1/10，越界参数拒绝，末页如实返回总数", () => {
   const items = Array.from({ length: 23 }, (_, index) => index + 1)

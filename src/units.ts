@@ -114,6 +114,9 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
     `SELECT data->>'type' AS type, count(*) AS count FROM knowledge_units WHERE ${baseWhere} GROUP BY data->>'type'`, values
   )
   const typeCounts = Object.fromEntries(counts.rows.map(row => [row.type, Number(row.count)]))
+  const typeOptions = await pool.query<{ code: string, stored_value: string }>("SELECT code, stored_value FROM knowledge_enum_options WHERE category = 'unit_type'")
+  const typeCode = new Map(typeOptions.rows.map(row => [row.stored_value, row.code]))
+  const codeCounts = Object.fromEntries(counts.rows.map(row => [typeCode.get(row.type) || row.type, Number(row.count)]))
   const total = filters.type && filters.type !== "all"
     ? typeCounts[filters.type] || 0
     : counts.rows.reduce((sum, row) => sum + Number(row.count), 0)
@@ -127,7 +130,7 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
   return {
     items: rows.map(row => viewUnit(row.data, role, state)),
     total,
-    counts: typeCounts,
+    counts: codeCounts,
     page,
     pageSize,
     hasMore: offset + rows.length < total
