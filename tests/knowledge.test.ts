@@ -14,7 +14,8 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
     if (sql.includes("FROM knowledge_enum_options") && sql.includes("AND code = $1")) return { rows: values[0] === "case" ? [{ stored_value: "研判案例" }] : [] }
     if (sql.includes("FROM knowledge_enum_options")) return { rows: [
       { category: "unit_type", code: "fact", label: "事实结论", stored_value: "事实结论" },
-      { category: "unit_source", code: "manual", label: "人工录入", stored_value: "人工录入" }
+      { category: "unit_source", code: "manual", label: "人工录入", stored_value: "人工录入" },
+      { category: "unit_stage", code: "s", label: "总部审核中", stored_value: "s" }
     ] }
     if (sql.includes("payload->'access'")) return { rows: [{ access: {}, expert_queue: [] }] }
     if (sql.includes("GROUP BY data->>'type'")) return { rows: [{ type: "事实结论", count: "12" }] }
@@ -28,7 +29,8 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
     const headers = { authorization: "Bearer test-token" }
     const options = await app.inject({ method: "GET", url: "/api/knowledge/units/filter-options", headers })
     assert.equal(options.statusCode, 200)
-    assert.deepEqual(options.json().data.unitType, [{ code: "fact", label: "事实结论" }])
+    assert.deepEqual(options.json().data.unitType, [{ code: "fact", label: "事实结论", storedValue: "事实结论" }])
+    assert.deepEqual(options.json().data.unitStage, [{ code: "s", label: "总部审核中", storedValue: "s" }])
     const units = await app.inject({ method: "POST", url: "/api/knowledge/units/list-page", headers, payload: { type: "fact", source: "manual", keyword: "测试02", page: 2, pageSize: 10 } })
     assert.equal(units.statusCode, 200)
     assert.equal(units.json().data.page, 2)

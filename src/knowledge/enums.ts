@@ -1,7 +1,7 @@
 import type { Pool } from "pg"
 import { ApiError } from "../auth.js"
 
-type Category = "unit_type" | "library_scope" | "quality_level" | "unit_source"
+type Category = "unit_type" | "library_scope" | "quality_level" | "unit_source" | "unit_stage"
 type EnumRow = { category: Category, code: string, label: string, stored_value: string }
 
 async function rows(pool: Pool) {
@@ -10,9 +10,9 @@ async function rows(pool: Pool) {
 }
 
 export async function getUnitFilterOptions(pool: Pool) {
-  const options = { unitType: [], libraryScope: [], qualityLevel: [], unitSource: [] } as Record<"unitType" | "libraryScope" | "qualityLevel" | "unitSource", { code: string, label: string }[]>
-  const keys: Record<Category, keyof typeof options> = { unit_type: "unitType", library_scope: "libraryScope", quality_level: "qualityLevel", unit_source: "unitSource" }
-  for (const row of await rows(pool)) options[keys[row.category]].push({ code: row.code, label: row.label })
+  const options = { unitType: [], libraryScope: [], qualityLevel: [], unitSource: [], unitStage: [] } as Record<"unitType" | "libraryScope" | "qualityLevel" | "unitSource" | "unitStage", { code: string, label: string, storedValue: string }[]>
+  const keys: Record<Category, keyof typeof options> = { unit_type: "unitType", library_scope: "libraryScope", quality_level: "qualityLevel", unit_source: "unitSource", unit_stage: "unitStage" }
+  for (const row of await rows(pool)) options[keys[row.category]].push({ code: row.code, label: row.label, storedValue: row.stored_value })
   return options
 }
 

@@ -44,7 +44,7 @@ npx pnpm@10.28.0 dev
 
 所有记录列表都通过 POST 请求体传入筛选条件及 `page/pageSize`，从第 1 页开始，默认且最多每页 10 条。`POST /units/list-page`、`/documents/list-page`、`/todos/list-page`、`/libraries/list-page`、`/questions/samples/list-page`、`/documents/sample-files/list-page`、`/factors/list-page` 和 `/operations/:list/list-page` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`。知识和文档列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`GET /overview` 和 `GET /operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
 
-知识筛选选项保存在 `knowledge_enum_options` 表，由 `GET /units/filter-options` 返回 `code` 和中文 `label`。`POST /units/list-page` 的 `type` 使用 `fact`、`mechanism`、`method`、`qa`、`case`，`source` 使用 `extracted`、`manual`、`workflow`；`lib` 使用 `pub`、`mine`、`other`，`level` 使用 `0`～`3`。筛选项均可传 `all`，返回的 `counts` 也以知识类型代码为键。`POST /units/add` 的 `type` 使用知识类型代码。后端按表中的 `stored_value` 查询已有中文数据，不需要迁移历史知识记录。
+知识筛选选项和流转阶段保存在 `knowledge_enum_options` 表，由 `GET /units/filter-options` 返回 `code`、中文 `label` 和历史数据值 `storedValue`，前端显示以接口返回的 `label` 为准。流转阶段 `c0`、`c1`、`p`、`s`、`g` 分别表示地市待确认、省级审核中、省级库、总部审核中、通用库。`POST /units/list-page` 的 `type` 使用 `fact`、`mechanism`、`method`、`qa`、`case`，`source` 使用 `extracted`、`manual`、`workflow`；`lib` 使用 `pub`、`mine`、`other`，`level` 使用 `0`～`3`。筛选项均可传 `all`，返回的 `counts` 也以知识类型代码为键。`POST /units/add` 的 `type` 使用知识类型代码。后端按表中的 `stored_value` 查询已有中文数据，不需要迁移历史知识记录。
 
 上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 
