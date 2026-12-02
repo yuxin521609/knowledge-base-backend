@@ -31,6 +31,8 @@ npx pnpm@10.28.0 dev
 | 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
 | 待办与运营 | `GET /todos`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`POST /operations/tasks/:id/run` |
 
+知识列表使用 `GET /api/knowledge/units?page=1&pageSize=10` 分页。`page` 从 1 开始，`pageSize` 默认且最多为 10；筛选参数为 `lib`、`type`、`level`、`source`、`keyword`。响应的 `data` 包含 `items`、`total`、各知识类型的 `counts`、`page`、`pageSize` 和 `hasMore`。筛选与分页在数据库完成。
+
 上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 
 当前抽取候选、问答匹配和运营数字沿用前端 Mock 的规则及样例，尚未接入真正的文件解析或 AI 模型。前端 `api.ts` 目前仍将多数业务调用和文档上传留在 Mock；要让页面调用这些后端接口，还需在前端逐项切换并联调。

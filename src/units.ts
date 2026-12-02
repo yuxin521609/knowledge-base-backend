@@ -41,6 +41,8 @@ interface UnitFilters {
   level?: string
   source?: string
   keyword?: string
+  page?: string
+  pageSize?: string
 }
 
 function visible(unit: Unit, role: RoleCode) {
@@ -70,20 +72,62 @@ function view(unit: Unit, role: RoleCode) {
   }
 }
 
-/** 初始数据量很小，先读取后按现有页面规则过滤；数据增长后再下推到 SQL。 */
-export async function listUnits(pool: Pool, role: RoleCode, filters: UnitFilters) {
-  const { rows } = await pool.query<{ data: Unit }>("SELECT data FROM knowledge_units ORDER BY created_at DESC, id")
-  return rows.map(row => row.data).filter(unit => {
-    if (!visible(unit, role)) return false
-    if (filters.lib === "pub" && unit.lib !== "通用库") return false
-    if (filters.lib === "mine" && unit.lib !== roleInfo[role].lib) return false
-    if (filters.lib === "other" && (unit.lib === "通用库" || unit.lib === roleInfo[role].lib)) return false
-    if (filters.type && filters.type !== "all" && unit.type !== filters.type) return false
-    if (filters.level && filters.level !== "all" && unit.lv !== Number(filters.level)) return false
-    if (filters.source && filters.source !== "all" && unit.how !== filters.source) return false
-    if (filters.keyword && !(unit.title + (locked(unit, role) ? "" : unit.content)).includes(filters.keyword.trim())) return false
-    return true
-  }).map(unit => view(unit, role))
+/** 数据库先筛选再分页，响应包含当前页码、总数和分类计数。 */
+export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFilters) {
+  const page = filters.page === undefined ? 1 : Number(filters.page)
+  const pageSize = filters.pageSize === undefined ? 10 : Number(filters.pageSize)
+  if (!Number.isSafeInteger(page) || page < 1) throw new ApiError(400, "页码无效")
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 10) throw new ApiError(400, "每页最多查询 10 条")
+  const offset = (page - 1) * pageSize
+  if (!Number.isSafeInteger(offset)) throw new ApiError(400, "页码超出范围")
+
+  const values: unknown[] = []
+  const param = (value: unknown) => { values.push(value); return `$${values.length}` }
+  const where: string[] = []
+  const own = roleInfo[role]
+  const stage = "data->>'stage'"
+  if (own.city) {
+    const city = param(own.city)
+    where.push(`(${stage} NOT IN ('c0', 'c1') OR (data->>'city' = ${city} AND ${stage} IN ('c0', 'c1')))`)
+  } else {
+    const lib = param(own.lib)
+    where.push(`(${stage} NOT IN ('c0', 'c1') OR (${stage} = 'c1' AND data->>'lib' = ${lib}))`)
+  }
+  if (filters.lib === "pub") where.push("data->>'lib' = '通用库'")
+  if (filters.lib === "mine") where.push(`data->>'lib' = ${param(own.lib)}`)
+  if (filters.lib === "other") where.push(`data->>'lib' NOT IN ('通用库', ${param(own.lib)})`)
+  if (filters.level && filters.level !== "all") where.push(`data->>'lv' = ${param(filters.level)}`)
+  if (filters.source && filters.source !== "all") where.push(`data->>'how' = ${param(filters.source)}`)
+  const keyword = filters.keyword?.trim()
+  if (keyword) {
+    const content = role === "hq" || role === "ex"
+      ? "coalesce(data->>'content', '')"
+      : `CASE WHEN data->>'lib' NOT IN ('通用库', ${param(own.lib)}) THEN '' ELSE coalesce(data->>'content', '') END`
+    where.push(`strpos(coalesce(data->>'title', '') || ${content}, ${param(keyword)}) > 0`)
+  }
+  const baseWhere = where.join(" AND ")
+  const counts = await pool.query<{ type: string, count: string }>(
+    `SELECT data->>'type' AS type, count(*) AS count FROM knowledge_units WHERE ${baseWhere} GROUP BY data->>'type'`, values
+  )
+  const typeCounts = Object.fromEntries(counts.rows.map(row => [row.type, Number(row.count)]))
+  const total = filters.type && filters.type !== "all"
+    ? typeCounts[filters.type] || 0
+    : counts.rows.reduce((sum, row) => sum + Number(row.count), 0)
+
+  if (filters.type && filters.type !== "all") where.push(`data->>'type' = ${param(filters.type)}`)
+  const limit = param(pageSize)
+  const skip = param(offset)
+  const { rows } = await pool.query<{ data: Unit }>(
+    `SELECT data FROM knowledge_units WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id LIMIT ${limit} OFFSET ${skip}`, values
+  )
+  return {
+    items: rows.map(row => view(row.data, role)),
+    total,
+    counts: typeCounts,
+    page,
+    pageSize,
+    hasMore: offset + rows.length < total
+  }
 }
 
 export async function getUnit(pool: Pool, role: RoleCode, id: string) {
