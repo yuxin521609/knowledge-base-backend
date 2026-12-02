@@ -108,6 +108,7 @@ export interface DocumentFilters {
 export interface DocumentView extends KnowledgeDocument {
   locked: boolean
   canExtract: boolean
+  hasFile?: boolean
   accessStatus?: "none" | "pending" | "granted" | "denied"
 }
 

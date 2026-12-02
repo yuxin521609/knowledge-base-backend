@@ -69,7 +69,13 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   })
   add("POST", "knowledge/units/:id/actions", (request, role) => service.runKnowledgeActionApi({ ...body(request), id: params(request).id, role } as UnitActionInput))
 
-  add("GET", "knowledge/documents", (request, role) => service.getDocumentsApi({ ...query(request), role } as DocumentFilters))
+  add("GET", "knowledge/documents", async (request, role) => {
+    const result = await service.getDocumentsApi({ ...query(request), role } as DocumentFilters)
+    const ids = result.data.map(doc => doc.id)
+    const files = await pool.query<{ document_id: string }>("SELECT document_id FROM document_files WHERE document_id = ANY($1::text[])", [ids])
+    const fileIds = new Set(files.rows.map(row => row.document_id))
+    return { ...result, data: result.data.map(doc => ({ ...doc, hasFile: !doc.locked && fileIds.has(doc.id) })) }
+  })
   add("GET", "knowledge/documents/:id", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests/:requester/decision", (request, role) => {
