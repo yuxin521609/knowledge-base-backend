@@ -1,8 +1,8 @@
 import cors from "@fastify/cors"
 import Fastify from "fastify"
 import type { Pool } from "pg"
-import { ApiError, authenticatedUser, login } from "./auth.js"
-import { createUnit, getUnit, listUnits } from "./units.js"
+import { ApiError, login } from "./auth.js"
+import { registerKnowledgeRoutes } from "./knowledge/routes.js"
 
 /** 保持与前端 api.ts 约定一致的响应结构。 */
 function success<T>(data: T) {
@@ -15,9 +15,11 @@ export function buildApp(pool: Pool) {
   app.register(cors, { origin: origin ? origin.split(",") : false })
 
   app.setErrorHandler((error, _request, reply) => {
-    const status = error instanceof ApiError ? error.statusCode : 500
+    const builtInStatus = error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500
+    const status = error instanceof ApiError ? error.statusCode : builtInStatus >= 400 && builtInStatus < 500 ? builtInStatus : 500
     if (status === 500) app.log.error(error)
-    reply.status(status).send({ code: status, data: null, message: error instanceof ApiError ? error.message : "服务器错误" })
+    const message = error instanceof ApiError ? error.message : status === 413 ? "上传文件不能超过 20MB" : status === 400 ? "请求内容无效" : "服务器错误"
+    reply.status(status).send({ code: status, data: null, message })
   })
 
   // 健康检查也访问数据库，避免服务进程存活但数据库不可用时误判为正常。
@@ -32,23 +34,7 @@ export function buildApp(pool: Pool) {
     return success(await login(pool, body.username, body.password))
   })
 
-  // 业务接口逐个验证登录态，角色由数据库中的用户记录决定。
-  app.get("/api/knowledge/units", async (request) => {
-    const user = await authenticatedUser(pool, request.headers.authorization)
-    return success(await listUnits(pool, user.role, request.query as Record<string, string>))
-  })
-
-  app.get("/api/knowledge/units/:id", async (request) => {
-    const user = await authenticatedUser(pool, request.headers.authorization)
-    return success(await getUnit(pool, user.role, (request.params as { id: string }).id))
-  })
-
-  app.post("/api/knowledge/units", async (request) => {
-    const user = await authenticatedUser(pool, request.headers.authorization)
-    const body = request.body
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "请求内容无效")
-    return success(await createUnit(pool, user.role, body as Record<string, unknown>))
-  })
+  registerKnowledgeRoutes(app, pool)
 
   return app
 }

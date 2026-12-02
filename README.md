@@ -1,52 +1,36 @@
-# 知识库后端
+﻿# 知识库后端
 
-独立的 Node.js + TypeScript + Fastify + PostgreSQL 项目，对应 `knowledge-base-platform` 前端。
+与 `knowledge-base-platform` 前端对应的 Node.js、TypeScript、Fastify、PostgreSQL 服务。接口沿用前端 Mock 的返回格式：`{ code, data, message }`。业务角色从登录 Token 对应的数据库用户读取。
 
-## 当前接口
+## 本地启动
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/health` | 检查服务和数据库 |
-| POST | `/api/auth/login` | 用户名、密码登录，返回 Bearer Token |
-| GET | `/api/knowledge/units` | 知识单元列表，支持 `lib`、`type`、`level`、`source`、`keyword` |
-| GET | `/api/knowledge/units/:id` | 知识单元详情 |
-| POST | `/api/knowledge/units` | 人工录入知识单元 |
-
-业务接口统一返回 `{ code, data, message }`。知识单元接口使用登录 Token 识别角色，不使用页面传来的 `role`。当前还没有实现文档、待办、问答、审批等接口，因此前端的 `VITE_KB_MOCK` 暂时保持 `true`。
-
-## 本地运行
-
-需要 Node.js 20+ 和 PostgreSQL 16。依赖安装：
+需要 Node.js 20+，并确保本机可通过 SSH 隧道连接云服务器的 PostgreSQL。依次运行：
 
 ```powershell
 npx pnpm@10.28.0 install
-```
-
-`.env` 已在本机创建，包含数据库连接参数和测试账号密码，不要提交到 Git。云服务器的 PostgreSQL 仅监听本机。先在一个 PowerShell 窗口建立 SSH 隧道，并让这个窗口保持打开：
-
-```powershell
-$serverIp = "填入你的服务器公网IP"
-ssh -i "$env:USERPROFILE\.ssh\codex_knowledge_server" -L 5433:127.0.0.1:5432 root@$serverIp
-```
-
-再在项目目录 `E:\知识库\knowledge-base-backend` 打开第二个终端运行：
-
-```powershell
 npx pnpm@10.28.0 migrate
 npx pnpm@10.28.0 seed
 npx pnpm@10.28.0 dev
 ```
 
-数据库迁移会记录已执行版本；重复运行种子导入不会覆盖已有知识单元。
+本机 `.env` 配置 `DATABASE_URL`、`KB_USER_PASSWORD` 等参数，文件已被 Git 忽略。首次登录用户名为 `admin`，密码查看本机 `.env` 的 `KB_USER_PASSWORD`。新增用户前先设置密码，再运行 `npx pnpm@10.28.0 user:create 用户名 角色`；角色为 `fj`、`qz`、`md`、`cf`、`hq`、`ex`。
 
-新增测试账号时，在 `.env` 中设置至少 12 位的 `KB_USER_PASSWORD`，再运行：
+生产构建使用 `npx pnpm@10.28.0 build` 和 `npx pnpm@10.28.0 start`。部署时需连同 `seed/full.json` 一起保留；服务默认监听 `127.0.0.1:3000`，可由 Nginx 代理。
 
-```powershell
-npx pnpm@10.28.0 user:create zhangsan fj
-```
+## 接口
 
-角色可选 `fj`、`qz`、`md`、`cf`、`hq`、`ex`。测试账号密码只保存在本机 `.env` 中。
+除 `GET /health` 和 `POST /api/auth/login` 外，所有接口都需要 `Authorization: Bearer <token>`。业务接口统一以 `/api/knowledge` 开头。
 
-## 数据位置
+| 业务 | 路径 |
+| --- | --- |
+| 概览和样例 | `GET /overview`、`GET /questions/samples`、`GET /documents/sample-files`、`GET /factors` |
+| 知识单元 | `GET /units`、`GET /units/:id`、`POST /units`、`POST /units/:id/actions` |
+| 文档 | `GET /documents`、`GET /documents/:id`、`POST /documents`、`GET /documents/:id/file`、`POST /documents/:id/access-requests`、`POST /documents/sync-published` |
+| 文档抽取 | `POST /documents/:id/extractions`、`PATCH /documents/:documentId/candidates/:candidateId`、`POST /documents/:id/complete` |
+| 问答 | `POST /qa/ask`、`POST /qa/actions`、`POST /qa/supplements/:id/complete`、`POST /qa/supplements/:id/confirm` |
+| 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
+| 待办与运营 | `GET /todos`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`POST /operations/tasks/:id/run` |
 
-数据库 `knowledge_base` 已创建在华为云服务器的 PostgreSQL 中，应用账号为 `kb_app`。迁移文件在 `migrations/`，初始知识单元在 `seed/units.json`。数据库密码仅存于本机被 Git 忽略的 `.env`。部署服务时应在服务器端单独配置数据库凭据，并让服务监听 `127.0.0.1:3000`，由 Nginx 代理。
+上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
+
+当前抽取候选、问答匹配和运营数字沿用前端 Mock 的规则及样例，尚未接入真正的文件解析或 AI 模型。前端 `api.ts` 目前仍将多数业务调用和文档上传留在 Mock；要让页面调用这些后端接口，还需在前端逐项切换并联调。
