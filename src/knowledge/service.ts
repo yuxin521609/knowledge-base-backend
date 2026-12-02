@@ -114,6 +114,11 @@ function visible(unit: KnowledgeUnit, role: RoleCode) {
 
 type AccessState = Pick<MockState, "access" | "expertQueue">
 
+// 兼容新流程上线前已完成专家认证、尚未由省公司认可的人工新增知识。
+function awaitingProvinceExpertReview(unit: KnowledgeUnit) {
+  return unit.expertReviewPending ?? (unit.id.startsWith("N") && unit.stage === "p" && unit.lv === 2 && unit.log.at(-1)?.[2] === "专家认证")
+}
+
 function locked(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db()) {
   // 他省知识保留目录可见，获授权前隐藏正文、来源和流转记录。
   const own = roleInfo[role]
@@ -127,15 +132,19 @@ function actionsFor(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db
   const own = roleInfo[role]
   const actions: UnitAction[] = []
   if (own.city && unit.city === own.city && unit.stage === "c0") {
-    if (unit.returnReason) actions.push("confirm-city", "revise-return")
+    if (unit.returnReason) actions.push("revise-return")
     else if (unit.lv === 0) actions.push("confirm-city", "discard-city")
     else actions.push("submit-province")
   }
   if (!own.city && role !== "hq" && role !== "ex" && unit.lib === own.lib) {
     if (unit.stage === "c1") actions.push("approve-province", "approve-province-expert", "reject-city")
     if (unit.stage === "p" && unit.lv === 0) actions.push("recognize", "reject-draft")
-    if (unit.stage === "p" && unit.lv === 1 && !state.expertQueue.includes(unit.id)) actions.push("request-expert")
-    if (unit.stage === "p" && unit.lv === 2) actions.push("verify")
+    if (unit.stage === "p" && unit.lv === 1 && unit.returnReason) actions.push("revise-return")
+    else if (unit.stage === "p" && unit.lv === 1 && !state.expertQueue.includes(unit.id)) actions.push("request-expert")
+    if (unit.stage === "p" && unit.lv === 2) {
+      if (awaitingProvinceExpertReview(unit)) actions.push("accept-expert", "return-expert")
+      else actions.push("verify")
+    }
     if (unit.stage === "p" && unit.lv === 3 && unit.type !== "事实结论") actions.push("request-share")
   }
   if (role === "ex" && state.expertQueue.includes(unit.id)) actions.push("certify", "reject-expert")
@@ -151,9 +160,17 @@ export function viewUnit(unit: KnowledgeUnit, role: RoleCode, state: AccessState
   const accessStatus = state.access[accessKey(role, unit.id)]?.status
   return {
     ...structuredClone(unit),
+    expertReviewPending: awaitingProvinceExpertReview(unit),
     content: isLocked ? "" : unit.content,
     src: isLocked ? "" : unit.src,
+    scope: isLocked ? "" : unit.scope,
+    by: isLocked ? "" : unit.by,
+    hit: isLocked ? "" : unit.hit,
     use: isLocked ? "" : unit.use,
+    rule: isLocked ? undefined : unit.rule,
+    returnReason: isLocked ? undefined : unit.returnReason,
+    shareScope: isLocked ? undefined : unit.shareScope,
+    versions: isLocked ? undefined : structuredClone(unit.versions),
     log: isLocked ? [] : structuredClone(unit.log),
     locked: isLocked,
     accessStatus: accessStatus || "none",
@@ -299,10 +316,10 @@ export function runKnowledgeActionApi(input: { id: string, role: RoleCode, actio
   const unit = requireUnit(input.id)
   if (!actionsFor(unit, input.role).includes(input.action)) throw new BusinessError("当前角色或状态不允许此操作")
   const own = roleInfo[input.role]
-  if (["reject-city", "reject-share", "certify", "verify"].includes(input.action) && !input.reason?.trim()) throw new BusinessError("请填写处理意见或验证结果")
+  if (["reject-city", "reject-share", "certify", "reject-expert", "return-expert", "verify"].includes(input.action) && !input.reason?.trim()) throw new BusinessError("请填写处理意见或验证结果")
   const label: Record<UnitAction, string> = {
     "confirm-city": "地市确认", "revise-return": "修改后重新确认", "discard-city": "丢弃", "submit-province": "提交省级", "approve-province": "省级审核通过", "approve-province-expert": "省级审核通过并提请专家认证", "reject-city": "退回地市",
-    "recognize": "省级认可", "reject-draft": "退回修改", "request-expert": "提请专家认证", "certify": "专家认证", "reject-expert": "提修改意见", "verify": "后验验证",
+    "recognize": "省级认可", "reject-draft": "退回修改", "request-expert": "提请专家认证", "certify": "专家认证", "reject-expert": "提修改意见", "accept-expert": "省级认可专家认证", "return-expert": "退回专家修改", "verify": "后验验证",
     "request-share": "申请全网共享", "publish": "发布通用库", "trial": "通用库试用", "reject-share": "退回省级库", "cite": "引用", "request-access": "申请查看"
   }
   switch (input.action) {
@@ -318,8 +335,14 @@ export function runKnowledgeActionApi(input: { id: string, role: RoleCode, actio
     case "recognize": unit.lv = 1; break
     case "reject-draft": db().units = db().units.filter(item => item.id !== unit.id); break
     case "request-expert": db().expertQueue.push(unit.id); break
-    case "certify": unit.lv = 2; db().expertQueue = db().expertQueue.filter(id => id !== unit.id); break
-    case "reject-expert": db().expertQueue = db().expertQueue.filter(id => id !== unit.id); break
+    case "certify": unit.lv = 2; unit.expertReviewPending = unit.stage === "p"; db().expertQueue = db().expertQueue.filter(id => id !== unit.id); break
+    case "reject-expert":
+      db().expertQueue = db().expertQueue.filter(id => id !== unit.id)
+      unit.returnReason = input.reason!.trim()
+      if (unit.city) unit.stage = "c0"
+      break
+    case "accept-expert": unit.expertReviewPending = false; break
+    case "return-expert": unit.lv = 1; unit.expertReviewPending = false; db().expertQueue.push(unit.id); break
     case "verify": unit.lv = 3; unit.hit = input.reason!.trim(); break
     case "request-share":
       if (!input.shareScope) throw new BusinessError("请选择共享范围")
@@ -502,6 +525,13 @@ export function askQuestionApi(question: string, role: RoleCode) {
   const text = question.trim()
   if (!text) throw new BusinessError("请输入问题")
   const key = /关税/.test(text) ? "a2" : /农排|灌溉/.test(text) ? "a4" : /空调|度夏/.test(text) ? "a3" : /回落|增速|为什么/.test(text) ? "a1" : ""
+  const query = text.toLowerCase()
+  const matches = db().units
+    .filter(unit => visible(unit, role) && (unit.title.toLowerCase().includes(query) || (!locked(unit, role) && unit.content.toLowerCase().includes(query))))
+    .sort((a, b) => Number(b.title.toLowerCase() === query) - Number(a.title.toLowerCase() === query) || Number(locked(a, role)) - Number(locked(b, role)))
+    .slice(0, 5)
+    .map(unit => viewUnit(unit, role))
+  if (matches.length && !seed.questions.includes(text)) return result<QaResult>({ kind: "similar", question: text, matchedUnit: matches[0], matchedUnits: matches, references: [] })
   if (!key) return result<QaResult>({ kind: "none", question: text, references: [] })
   const answer = (seed.answers as unknown as Record<string, QaAnswer>)[key]
   const matchedId = ({ a2: "Q1", a3: "Q2", a4: "Q3" } as Record<string, string>)[key]
@@ -564,11 +594,12 @@ function makeTodos(role: RoleCode): TodoItem[] {
   // 将各业务域中的待处理事项整理为当前身份可见的待办列表。
   const own = roleInfo[role]
   const unitTasks: TodoItem[] = db().units.filter(unit => visible(unit, role)).flatMap(unit => {
+    const pendingExpertReview = awaitingProvinceExpertReview(unit)
     const actions = actionsFor(unit, role).filter(action => !["cite", "request-share", "request-access", "verify", "request-expert"].includes(action))
     return actions.length ? [{
-      id: `unit-${unit.id}`, title: unit.title, category: unit.stage === "s" ? "共享申请" : "知识审核",
-      sourceId: unit.id, actions, status: unit.stage, owner: unit.by, content: unit.content,
-      note: unit.stage === "s" ? `申请范围：${unit.shareScope || "同类省份"} · 质量：${unit.lv} · 被引用 ${unit.cites} 次` : `出处：${unit.src} · 贡献：${unit.by}`,
+      id: `unit-${unit.id}`, title: unit.title, category: unit.stage === "s" ? "共享申请" : pendingExpertReview ? "专家认证复核" : unit.returnReason ? "退回修改" : "知识审核",
+      sourceId: unit.id, actions, status: pendingExpertReview ? "待省认可" : unit.returnReason ? "待修改" : unit.stage, owner: unit.by, content: unit.content,
+      note: unit.stage === "s" ? `申请范围：${unit.shareScope || "同类省份"} · 质量：${unit.lv} · 被引用 ${unit.cites} 次` : pendingExpertReview ? `专家意见：${unit.log.at(-1)?.[3] || "—"}` : unit.returnReason ? `退回意见：${unit.returnReason}` : role === "ex" && unit.log.at(-1)?.[2] === "退回专家修改" ? `省级退回意见：${unit.log.at(-1)?.[3]}` : `出处：${unit.src} · 贡献：${unit.by}`,
       checks: unit.stage === "s" ? ["去重：通用库无相同知识", "口径：与总部规范一致", `后验：${unit.hit}`, `适用范围：${unit.shareScope || "同类省份"}，需标注`] : undefined
     }] : []
   })

@@ -15,6 +15,17 @@ npx pnpm@10.28.0 dev
 
 本机 `.env` 配置 `DATABASE_URL`、`KB_USER_PASSWORD` 等参数，文件已被 Git 忽略。首次登录用户名为 `admin`，密码查看本机 `.env` 的 `KB_USER_PASSWORD`。新增用户前先设置密码，再运行 `npx pnpm@10.28.0 user:create 用户名 角色`；角色为 `fj`、`qz`、`md`、`cf`、`hq`、`ex`。
 
+当前数据库的六个登录账号对应如下；角色调整后，`admin01`～`admin05` 需要重新登录，原密码不变。
+
+| 账号 | 身份 | 角色代码 |
+| --- | --- | --- |
+| `admin` | 国网总部知识运营组 | `hq` |
+| `admin01` | 福建泉州市公司分析专责 | `qz` |
+| `admin02` | 福建省公司分析专责 | `fj` |
+| `admin03` | 蒙东赤峰市公司分析专责 | `cf` |
+| `admin04` | 蒙东省公司分析专责 | `md` |
+| `admin05` | 柔性专家 | `ex` |
+
 生产构建使用 `npx pnpm@10.28.0 build` 和 `npx pnpm@10.28.0 start`。部署时需连同 `seed/full.json` 一起保留；服务默认监听 `127.0.0.1:3000`，可由 Nginx 代理。
 
 ## 接口

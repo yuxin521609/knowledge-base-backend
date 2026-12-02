@@ -4,7 +4,7 @@ export type KnowledgeType = "事实结论" | "因素机理" | "分析方法" | "
 export type UnitStage = "c0" | "c1" | "p" | "s" | "g"
 // 等级依次为草稿、单位认可、专家认证、后验验证。
 export type QualityLevel = 0 | 1 | 2 | 3
-export type UnitAction = "confirm-city" | "revise-return" | "discard-city" | "submit-province" | "approve-province" | "approve-province-expert" | "reject-city" | "recognize" | "reject-draft" | "request-expert" | "certify" | "reject-expert" | "verify" | "request-share" | "publish" | "trial" | "reject-share" | "cite" | "request-access"
+export type UnitAction = "confirm-city" | "revise-return" | "discard-city" | "submit-province" | "approve-province" | "approve-province-expert" | "reject-city" | "recognize" | "reject-draft" | "request-expert" | "certify" | "reject-expert" | "accept-expert" | "return-expert" | "verify" | "request-share" | "publish" | "trial" | "reject-share" | "cite" | "request-access"
 
 // 持久化的知识实体；UnitView 额外包含当前身份的授权与操作信息。
 export interface KnowledgeUnit {
@@ -28,6 +28,7 @@ export interface KnowledgeUnit {
   origin?: string
   trial?: boolean
   returnReason?: string
+  expertReviewPending?: boolean
   shareScope?: string
   version?: number
   versions?: { version: number, content: string, at: string }[]
