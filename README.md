@@ -37,4 +37,21 @@ npx pnpm@10.28.0 dev
 
 跨库文档授权申请会进入文档所属库的待办，不再自动通过。所属库的省级账号调用审批接口，`:requester` 填申请人的角色代码，请求体填 `{ "granted": true }`；拒绝时填 `{ "granted": false, "reason": "原因" }`。批准后申请方才能查看详情和下载文件。新建知识、上传文档和操作记录使用实际登录用户名。
 
-当前抽取候选、问答匹配和运营数字沿用原型规则及样例，尚未接入真正的文件解析或 AI 模型。前端开发环境已通过 `/api/` 代理调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件；种子文档只有目录元数据。
+当前抽取候选、问答匹配和运营数字沿用原型规则及样例，尚未接入真正的文件解析或 AI 模型。前端开发环境通过 `VITE_BASE_URL` 调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件；种子文档只有目录元数据。
+
+## 云服务器部署
+
+服务器从 Git 仓库拉取源代码，在 `/opt/knowledge-base-backend` 安装依赖并构建；`systemd` 以 `kbapp` 用户运行 Node 服务。数据库连接配置单独保存在服务器的 `/etc/knowledge-base-backend.env`，不进入 Git。Nginx 将公网 HTTPS 请求代理到本机 `127.0.0.1:3000`，接口地址为 `https://120.46.206.202/api/`。
+
+更新后端代码时，在服务器上运行：
+
+```bash
+cd /opt/knowledge-base-backend
+git pull --ff-only
+npx --yes pnpm@10.28.0 install --frozen-lockfile
+npx --yes pnpm@10.28.0 build
+npx --yes pnpm@10.28.0 test
+sudo systemctl restart knowledge-base-backend
+```
+
+服务器使用 Let's Encrypt 的 IP 证书，有效期约 6 天。系统的 `certbot.timer` 使用新版 Certbot 自动续期，并在续期后重载 Nginx。可用 `systemctl status knowledge-base-backend` 查看服务状态，用 `curl https://120.46.206.202/health` 检查公网接口。本地前端开发环境的 `VITE_BASE_URL` 指向上述 HTTPS 接口；修改该环境变量后需重启前端开发服务。
