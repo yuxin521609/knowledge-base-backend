@@ -3,9 +3,11 @@ import type { FastifyInstance, FastifyRequest } from "fastify"
 import type { Pool, PoolClient } from "pg"
 import { ApiError, authenticatedUser, type RoleCode } from "../auth.js"
 import { listUnitsPage } from "../units.js"
+import { listDocumentsPage } from "./documents.js"
+import { paginate } from "./pagination.js"
 import * as service from "./service.js"
 import { withBusinessState } from "./storage.js"
-import type { ApiResponseData, CreateUnitInput, DocumentFilters, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
+import type { ApiResponseData, CreateUnitInput, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
 
 type Method = "GET" | "POST" | "PATCH"
 type Handler = (request: FastifyRequest, role: RoleCode) => Promise<ApiResponseData<unknown>>
@@ -16,6 +18,10 @@ function params(request: FastifyRequest) {
 
 function query(request: FastifyRequest) {
   return request.query as Record<string, string>
+}
+
+function pageResponse<T>(items: T[], filters: Record<string, string>) {
+  return { code: 0, data: paginate(items, filters), message: "操作成功" }
 }
 
 function body(request: FastifyRequest) {
@@ -48,9 +54,13 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     } })
   }
 
-  add("GET", "knowledge/overview", (_request, role) => service.getOverviewApi(role))
-  add("GET", "knowledge/questions/samples", () => service.getQuestionsApi())
-  add("GET", "knowledge/documents/sample-files", () => service.getSampleFilesApi())
+  add("GET", "knowledge/overview", async (_request, role) => {
+    const { libraries: _libraries, ...overview } = (await service.getOverviewApi(role)).data
+    return { code: 0, data: overview, message: "操作成功" }
+  })
+  add("GET", "knowledge/libraries", async (request, role) => pageResponse((await service.getOverviewApi(role)).data.libraries, query(request)))
+  add("GET", "knowledge/questions/samples", async request => pageResponse((await service.getQuestionsApi()).data, query(request)))
+  add("GET", "knowledge/documents/sample-files", async request => pageResponse((await service.getSampleFilesApi()).data, query(request)))
   add("GET", "knowledge/taxonomy", () => service.getTaxonomyApi())
   add("GET", "knowledge/taxonomy/document-templates", () => service.getDocumentTypeTemplatesApi())
   add("POST", "knowledge/taxonomy/actions", (request, role) => service.manageTaxonomyApi({ ...body(request), role } as TaxonomyActionInput))
@@ -69,12 +79,10 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   })
   add("POST", "knowledge/units/:id/actions", (request, role) => service.runKnowledgeActionApi({ ...body(request), id: params(request).id, role } as UnitActionInput))
 
-  add("GET", "knowledge/documents", async (request, role) => {
-    const result = await service.getDocumentsApi({ ...query(request), role } as DocumentFilters)
-    const ids = result.data.map(doc => doc.id)
-    const files = await pool.query<{ document_id: string }>("SELECT document_id FROM document_files WHERE document_id = ANY($1::text[])", [ids])
-    const fileIds = new Set(files.rows.map(row => row.document_id))
-    return { ...result, data: result.data.map(doc => ({ ...doc, hasFile: !doc.locked && fileIds.has(doc.id) })) }
+  // 文档目录在 PostgreSQL 内筛选分页，不通过业务快照加载全部文档和知识。
+  app.get("/api/knowledge/documents", async (request) => {
+    const user = await authenticatedUser(pool, request.headers.authorization)
+    return { code: 0, data: await listDocumentsPage(pool, user.role, query(request)), message: "操作成功" }
   })
   add("GET", "knowledge/documents/:id", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
@@ -93,13 +101,29 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   add("POST", "knowledge/qa/supplements/:id/complete", (request, role) => service.completeSupplementApi({ ...body(request), id: params(request).id, role } as Parameters<typeof service.completeSupplementApi>[0]))
   add("POST", "knowledge/qa/supplements/:id/confirm", (request, role) => service.confirmSupplementApi({ ...body(request), id: params(request).id, role } as Parameters<typeof service.confirmSupplementApi>[0]))
 
-  add("GET", "knowledge/todos", (_request, role) => service.getTodosApi(role))
+  add("GET", "knowledge/todos", async (request, role) => pageResponse((await service.getTodosApi(role)).data, query(request)))
   add("POST", "knowledge/todos/expert-mention", (request, role) => service.handleExpertMentionApi({ ...body(request), role } as Parameters<typeof service.handleExpertMentionApi>[0]))
   add("POST", "knowledge/taxonomy/tags/:name/decision", (request, role) => service.resolveTagApi({ ...body(request), name: params(request).name, role } as Parameters<typeof service.resolveTagApi>[0]))
   add("POST", "knowledge/access-requests/:key/decision", (request, role) => service.handleAccessApi({ ...body(request), key: params(request).key, role } as Parameters<typeof service.handleAccessApi>[0]))
-  add("GET", "knowledge/operations", (_request, role) => service.getOperationsApi(role))
+  add("GET", "knowledge/operations", async (_request, role) => {
+    const { kpis, taxonomy } = (await service.getOperationsApi(role)).data
+    return { code: 0, data: { kpis, taxonomy }, message: "操作成功" }
+  })
+  add("GET", "knowledge/operations/:list", async (request, role) => {
+    const list = params(request).list
+    if (!["rank", "tasks", "extensions", "taxonomyVersions", "typeRequests"].includes(list)) throw new ApiError(404, "运营列表不存在")
+    const data = (await service.getOperationsApi(role)).data
+    const ownLib = { fj: "福建", qz: "福建", md: "蒙东", cf: "蒙东", hq: "通用库", ex: "" }[role]
+    const filters = query(request)
+    const items: unknown[] = list === "extensions"
+      ? data.extensions.filter(item => (role === "hq" || role === "ex" || item.prov === ownLib)
+          && (!filters.status || item.st === filters.status)
+          && (!filters.exclude || item.t !== filters.exclude))
+      : data[list as "rank" | "tasks" | "extensions" | "taxonomyVersions" | "typeRequests"] || []
+    return pageResponse(items, filters)
+  })
   add("POST", "knowledge/operations/tasks/:id/run", (request, role) => service.runOperationTaskApi(params(request).id, role))
-  add("GET", "knowledge/factors", () => service.getFactorsApi())
+  add("GET", "knowledge/factors", async request => pageResponse((await service.getFactorsApi()).data, query(request)))
 
   // 真正的上传内容与文档元数据在同一数据库事务提交。
   app.post("/api/knowledge/documents", async (request) => {

@@ -354,14 +354,18 @@ export function getDocumentsApi(filters: DocumentFilters) {
     return (!filters.type || filters.type === "all" || doc.type === filters.type)
       && (!filters.source || filters.source === "all" || doc.source === filters.source)
       && (!filters.keyword || [doc.name, doc.type, doc.lib, doc.scene, doc.by, doc.status, doc.source, doc.uploadedAt || ""].join(" ").toLowerCase().includes(filters.keyword.trim().toLowerCase()))
-  }).map((doc) => {
-    const accessStatus = db().documentAccess[accessKey(filters.role, doc.id)] || "none"
-    const isLocked = filters.role !== "hq" && filters.role !== "ex" && doc.lib !== "通用库" && doc.lib !== own.lib && accessStatus !== "granted"
-    const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
-    const preview = doc.status === "已抽取" && !doc.candidates.length ? (templates[doc.type] || []).slice(0, 3).map((item, index) => ({ ...item, id: `${doc.id}-preview-${index}`, status: "confirmed" as const })) : doc.candidates
-    return { ...structuredClone(doc), candidates: isLocked ? [] : structuredClone(preview), locked: isLocked, canExtract: doc.lib === own.lib, accessStatus }
-  })
+  }).map(doc => viewDocument(doc, filters.role))
   return result(docs)
+}
+
+/** 文档列表的角色视图供业务快照和数据库分页复用。 */
+export function viewDocument(doc: KnowledgeDocument, role: RoleCode, documentAccess: MockState["documentAccess"] = db().documentAccess): DocumentView {
+  const own = roleInfo[role]
+  const accessStatus = documentAccess[accessKey(role, doc.id)] || "none"
+  const isLocked = role !== "hq" && role !== "ex" && doc.lib !== "通用库" && doc.lib !== own.lib && accessStatus !== "granted"
+  const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
+  const preview = doc.status === "已抽取" && !doc.candidates.length ? (templates[doc.type] || []).slice(0, 3).map((item, index) => ({ ...item, id: `${doc.id}-preview-${index}`, status: "confirmed" as const })) : doc.candidates
+  return { ...structuredClone(doc), candidates: isLocked ? [] : structuredClone(preview), locked: isLocked, canExtract: doc.lib === own.lib, accessStatus }
 }
 
 export function getDocumentApi(id: string, role: RoleCode) {

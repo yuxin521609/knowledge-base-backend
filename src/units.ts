@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { Pool } from "pg"
 import { ApiError, type RoleCode } from "./auth.js"
+import { parsePage } from "./knowledge/pagination.js"
 import { viewUnit, type MockState } from "./knowledge/service.js"
 
 /** 第一版沿用前端 Mock 的组织范围；正式接入组织系统时替换这里。 */
@@ -75,12 +76,7 @@ function view(unit: Unit, role: RoleCode) {
 
 /** 数据库先筛选再分页，响应包含当前页码、总数和分类计数。 */
 export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFilters) {
-  const page = filters.page === undefined ? 1 : Number(filters.page)
-  const pageSize = filters.pageSize === undefined ? 10 : Number(filters.pageSize)
-  if (!Number.isSafeInteger(page) || page < 1) throw new ApiError(400, "页码无效")
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 10) throw new ApiError(400, "每页最多查询 10 条")
-  const offset = (page - 1) * pageSize
-  if (!Number.isSafeInteger(offset)) throw new ApiError(400, "页码超出范围")
+  const { page, pageSize, offset } = parsePage(filters)
 
   const snapshot = await pool.query<{ access: MockState["access"], expert_queue: string[] }>(
     "SELECT payload->'access' AS access, payload->'expertQueue' AS expert_queue FROM knowledge_state WHERE id = 1"

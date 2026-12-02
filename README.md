@@ -23,15 +23,15 @@ npx pnpm@10.28.0 dev
 
 | 业务 | 路径 |
 | --- | --- |
-| 概览和样例 | `GET /overview`、`GET /questions/samples`、`GET /documents/sample-files`、`GET /factors` |
+| 概览和样例 | `GET /overview`、`GET /libraries`、`GET /questions/samples`、`GET /documents/sample-files`、`GET /factors` |
 | 知识单元 | `GET /units`、`GET /units/:id`、`POST /units`、`POST /units/:id/actions` |
 | 文档 | `GET /documents`、`GET /documents/:id`、`POST /documents`、`GET /documents/:id/file`、`POST /documents/:id/access-requests`、`POST /documents/:id/access-requests/:requester/decision`、`POST /documents/sync-published` |
 | 文档抽取 | `POST /documents/:id/extractions`、`PATCH /documents/:documentId/candidates/:candidateId`、`POST /documents/:id/complete` |
 | 问答 | `POST /qa/ask`、`POST /qa/actions`、`POST /qa/supplements/:id/complete`、`POST /qa/supplements/:id/confirm` |
 | 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
-| 待办与运营 | `GET /todos`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`POST /operations/tasks/:id/run` |
+| 待办与运营 | `GET /todos`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`GET /operations/:list`、`POST /operations/tasks/:id/run` |
 
-知识列表使用 `GET /api/knowledge/units?page=1&pageSize=10` 分页。`page` 从 1 开始，`pageSize` 默认且最多为 10；筛选参数为 `lib`、`type`、`level`、`source`、`keyword`。响应的 `data` 包含 `items`、`total`、各知识类型的 `counts`、`page`、`pageSize` 和 `hasMore`。筛选与分页在数据库完成。
+所有记录列表都使用 `page/pageSize`，从第 1 页开始，默认且最多每页 10 条。`GET /units`、`/documents`、`/todos`、`/libraries`、`/questions/samples`、`/documents/sample-files`、`/factors` 和 `/operations/:list` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`。知识和文档列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`/overview` 和 `/operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
 
 上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 

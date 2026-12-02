@@ -1,6 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { paginate, parsePage } from "../src/knowledge/pagination.js"
 import { createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, initialState, requestDocumentAccessApi, syncPublishedDocumentsApi, withRequestState } from "../src/knowledge/service.js"
+
+test("列表页码默认 1/10，越界参数拒绝，末页如实返回总数", () => {
+  const items = Array.from({ length: 23 }, (_, index) => index + 1)
+  assert.deepEqual(parsePage({}), { page: 1, pageSize: 10, offset: 0 })
+  assert.deepEqual(paginate(items, { page: "3" }), { items: [21, 22, 23], total: 23, page: 3, pageSize: 10, hasMore: false })
+  assert.throws(() => parsePage({ page: "0" }), /页码无效/)
+  assert.throws(() => parsePage({ pageSize: "11" }), /每页最多查询 10 条/)
+})
 
 test("跨库文档保持待审批，只有所属省能授权", async () => {
   const state = initialState()
