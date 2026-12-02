@@ -5,7 +5,7 @@ import { withRequestState, type MockState } from "./service.js"
 type StoredState = Omit<MockState, "units"> & { unitOrder?: string[] }
 
 /** 每次业务请求锁定一份状态，在同一事务里保存流程状态和知识单元。 */
-export async function withBusinessState<T>(pool: Pool, action: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function withBusinessState<T>(pool: Pool, action: (client: PoolClient) => Promise<T>, actor?: string): Promise<T> {
   const client = await pool.connect()
   try {
     await client.query("BEGIN")
@@ -15,10 +15,10 @@ export async function withBusinessState<T>(pool: Pool, action: (client: PoolClie
     const units = await client.query<{ data: MockState["units"][number] }>("SELECT data FROM knowledge_units")
     const positions = new Map((stored.unitOrder || []).map((id, index) => [id, index]))
     const ordered = units.rows.map(row => row.data).sort((a, b) => (positions.get(a.id) ?? 999999) - (positions.get(b.id) ?? 999999))
-    const state: MockState = { ...stored, units: ordered, documentAccessRequestedAt: stored.documentAccessRequestedAt || {} }
+    const state: MockState = { ...stored, units: ordered, documentAccessRequestedAt: stored.documentAccessRequestedAt || {}, documentAccessRequestedBy: stored.documentAccessRequestedBy || {} }
     const originalUnits = JSON.stringify(ordered)
 
-    const result = await withRequestState(state, () => action(client))
+    const result = await withRequestState(state, () => action(client), actor)
     const { units: changedUnits, ...payload } = state
     const nextState: StoredState = { ...payload, unitOrder: changedUnits.map(unit => unit.id) }
     await client.query("UPDATE knowledge_state SET payload = $1, updated_at = now() WHERE id = 1", [nextState])

@@ -25,7 +25,7 @@ npx pnpm@10.28.0 dev
 | --- | --- |
 | 概览和样例 | `GET /overview`、`GET /questions/samples`、`GET /documents/sample-files`、`GET /factors` |
 | 知识单元 | `GET /units`、`GET /units/:id`、`POST /units`、`POST /units/:id/actions` |
-| 文档 | `GET /documents`、`GET /documents/:id`、`POST /documents`、`GET /documents/:id/file`、`POST /documents/:id/access-requests`、`POST /documents/sync-published` |
+| 文档 | `GET /documents`、`GET /documents/:id`、`POST /documents`、`GET /documents/:id/file`、`POST /documents/:id/access-requests`、`POST /documents/:id/access-requests/:requester/decision`、`POST /documents/sync-published` |
 | 文档抽取 | `POST /documents/:id/extractions`、`PATCH /documents/:documentId/candidates/:candidateId`、`POST /documents/:id/complete` |
 | 问答 | `POST /qa/ask`、`POST /qa/actions`、`POST /qa/supplements/:id/complete`、`POST /qa/supplements/:id/confirm` |
 | 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
@@ -35,4 +35,6 @@ npx pnpm@10.28.0 dev
 
 上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 
-当前抽取候选、问答匹配和运营数字沿用前端 Mock 的规则及样例，尚未接入真正的文件解析或 AI 模型。前端 `api.ts` 目前仍将多数业务调用和文档上传留在 Mock；要让页面调用这些后端接口，还需在前端逐项切换并联调。
+跨库文档授权申请会进入文档所属库的待办，不再自动通过。所属库的省级账号调用审批接口，`:requester` 填申请人的角色代码，请求体填 `{ "granted": true }`；拒绝时填 `{ "granted": false, "reason": "原因" }`。批准后申请方才能查看详情和下载文件。新建知识、上传文档和操作记录使用实际登录用户名。
+
+当前抽取候选、问答匹配和运营数字沿用原型规则及样例，尚未接入真正的文件解析或 AI 模型。前端开发环境已通过 `/api/` 代理调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件；种子文档只有目录元数据。

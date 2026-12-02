@@ -44,7 +44,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   function add(method: Method, url: string, handler: Handler) {
     app.route({ method, url: `/api/${url}`, handler: async (request) => {
       const user = await authenticatedUser(pool, request.headers.authorization)
-      return withBusinessState(pool, () => callService(() => handler(request, user.role)))
+      return withBusinessState(pool, () => callService(() => handler(request, user.role)), user.username)
     } })
   }
 
@@ -72,6 +72,11 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   add("GET", "knowledge/documents", (request, role) => service.getDocumentsApi({ ...query(request), role } as DocumentFilters))
   add("GET", "knowledge/documents/:id", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
+  add("POST", "knowledge/documents/:id/access-requests/:requester/decision", (request, role) => {
+    const input = body(request)
+    if (typeof input.granted !== "boolean" || !["fj", "qz", "md", "cf", "hq", "ex"].includes(params(request).requester)) throw new ApiError(400, "文档授权参数无效")
+    return service.decideDocumentAccessApi({ id: params(request).id, requester: params(request).requester as RoleCode, role, granted: input.granted, reason: input.reason as string | undefined })
+  })
   add("POST", "knowledge/documents/sync-published", (_request, role) => service.syncPublishedDocumentsApi(role))
   add("POST", "knowledge/documents/:id/extractions", (request, role) => service.startExtractionApi(params(request).id, role, body(request).selectedTypes as KnowledgeType[] | undefined))
   add("PATCH", "knowledge/documents/:documentId/candidates/:candidateId", (request, role) => service.reviewCandidateApi({ ...body(request), documentId: params(request).documentId, candidateId: params(request).candidateId, role } as Parameters<typeof service.reviewCandidateApi>[0]))
@@ -112,7 +117,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
       }))
       await client.query("INSERT INTO document_files (document_id, filename, media_type, contents) VALUES ($1, $2, $3, $4)", [result.data.id, file.name, file.mediaType, file.contents])
       return result
-    })
+    }, user.username)
   })
 
   app.get("/api/knowledge/documents/:id/file", async (request, reply) => {

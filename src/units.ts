@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { Pool } from "pg"
 import { ApiError, type RoleCode } from "./auth.js"
+import { viewUnit, type MockState } from "./knowledge/service.js"
 
 /** 第一版沿用前端 Mock 的组织范围；正式接入组织系统时替换这里。 */
 const roleInfo: Record<RoleCode, { lib: string, city?: string, name: string }> = {
@@ -81,6 +82,12 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
   const offset = (page - 1) * pageSize
   if (!Number.isSafeInteger(offset)) throw new ApiError(400, "页码超出范围")
 
+  const snapshot = await pool.query<{ access: MockState["access"], expert_queue: string[] }>(
+    "SELECT payload->'access' AS access, payload->'expertQueue' AS expert_queue FROM knowledge_state WHERE id = 1"
+  )
+  if (!snapshot.rows[0]) throw new ApiError(503, "业务数据尚未初始化，请运行 seed")
+  const state = { access: snapshot.rows[0].access || {}, expertQueue: snapshot.rows[0].expert_queue || [] }
+
   const values: unknown[] = []
   const param = (value: unknown) => { values.push(value); return `$${values.length}` }
   const where: string[] = []
@@ -100,9 +107,10 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
   if (filters.source && filters.source !== "all") where.push(`data->>'how' = ${param(filters.source)}`)
   const keyword = filters.keyword?.trim()
   if (keyword) {
+    const grantedIds = Object.entries(state.access).filter(([key, request]) => key.startsWith(`${role}:`) && request.status === "granted").map(([, request]) => request.unitId)
     const content = role === "hq" || role === "ex"
       ? "coalesce(data->>'content', '')"
-      : `CASE WHEN data->>'lib' NOT IN ('通用库', ${param(own.lib)}) THEN '' ELSE coalesce(data->>'content', '') END`
+      : `CASE WHEN data->>'lib' NOT IN ('通用库', ${param(own.lib)}) AND NOT (id = ANY(${param(grantedIds)}::text[])) THEN '' ELSE coalesce(data->>'content', '') END`
     where.push(`strpos(coalesce(data->>'title', '') || ${content}, ${param(keyword)}) > 0`)
   }
   const baseWhere = where.join(" AND ")
@@ -121,7 +129,7 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
     `SELECT data FROM knowledge_units WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id LIMIT ${limit} OFFSET ${skip}`, values
   )
   return {
-    items: rows.map(row => view(row.data, role)),
+    items: rows.map(row => viewUnit(row.data, role, state)),
     total,
     counts: typeCounts,
     page,
