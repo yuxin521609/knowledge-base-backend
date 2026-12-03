@@ -4,8 +4,9 @@ import { resolve } from "node:path"
 import { createPool } from "../src/db.js"
 import type { Unit } from "../src/units.js"
 import { initialState } from "../src/knowledge/service.js"
+import { tagSeedRegion } from "../src/knowledge/seed-region.js"
 
-const units = JSON.parse(await readFile(resolve("seed", "units.json"), "utf8")) as Unit[]
+const units = (JSON.parse(await readFile(resolve("seed", "units.json"), "utf8")) as Unit[]).map(tagSeedRegion)
 const pool = createPool()
 try {
   // 保留已经由用户修改过的知识；重复导入只补缺失的初始记录。

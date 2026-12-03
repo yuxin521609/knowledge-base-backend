@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { Pool } from "pg"
+import { withUserScope, type User } from "../src/auth.js"
 import * as XLSX from "xlsx"
 import { buildApp } from "../src/app.js"
 import { decodeUnitType } from "../src/knowledge/enums.js"
+import { listDocumentsPage } from "../src/knowledge/documents.js"
+import { listUnitsPage } from "../src/units.js"
 import { extractCandidatesWithAi, extractDocumentText, parseAiCandidatesForTest } from "../src/knowledge/ai.js"
 
 test("AI 结构化结果只保留允许的知识类型并规范置信度", () => {
@@ -45,7 +48,7 @@ test("Excel 原文可解析，并将其送入 AI 接口生成候选", async () =
   }
 })
 import { paginate, parsePage } from "../src/knowledge/pagination.js"
-import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getExtractableDocumentApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, startExtractionApi, syncPublishedDocumentsApi, withRequestState } from "../src/knowledge/service.js"
+import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getExtractableDocumentApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, startExtractionApi, syncPublishedDocumentsApi, uploadDocumentApi, withRequestState } from "../src/knowledge/service.js"
 
 test("文档抽取只允许所属库，AI 候选待人工确认", async () => {
   const state = initialState()
@@ -56,6 +59,82 @@ test("文档抽取只允许所属库，AI 候选待人工确认", async () => {
     assert.equal(extracted.extractionMode, "ai")
     assert.equal(extracted.candidates[0]?.status, "pending")
   })
+})
+
+test("同名地市分属不同省，多个本省账号共享本省权限", async () => {
+  const state = initialState()
+  const cityA: User = { id: "a", username: "city-a", role: "city", organizationCode: "FJ-QZ", organizationName: "泉州", provinceCode: "FJ", provinceName: "福建", cityCode: "FJ-QZ", cityName: "泉州" }
+  const cityB: User = { ...cityA, id: "b", username: "city-b", organizationCode: "GD-QZ", provinceCode: "GD", provinceName: "福建", cityCode: "GD-QZ" }
+  const provinceA: User = { ...cityA, id: "c", username: "province-a", role: "province", organizationCode: "FJ", organizationName: "福建", cityCode: undefined, cityName: undefined }
+  const provinceA2: User = { ...provinceA, id: "d", username: "province-a-2" }
+  const provinceB: User = { ...provinceA, id: "e", username: "province-b", organizationCode: "GD", organizationName: "福建", provinceCode: "GD", provinceName: "福建" }
+  const unit = await withUserScope(cityA, () => withRequestState(state, async () =>
+    (await createKnowledgeUnitApi({ role: "city", type: "事实结论", title: "同名城市隔离", content: "泉州测试", src: "模拟", scope: "本市" })).data))
+  assert.equal(unit.provinceCode, "FJ")
+  assert.equal(unit.cityCode, "FJ-QZ")
+  await withUserScope(cityB, () => withRequestState(state, async () => {
+    assert.throws(() => getKnowledgeUnitApi(unit.id, "city"), /无权查看/)
+  }))
+  await withUserScope(cityA, () => withRequestState(state, async () => { await runKnowledgeActionApi({ id: unit.id, role: "city", action: "submit-province" }) }))
+  await withUserScope(provinceB, () => withRequestState(state, async () => {
+    assert.throws(() => getKnowledgeUnitApi(unit.id, "province"), /无权查看/)
+    assert.throws(() => runKnowledgeActionApi({ id: unit.id, role: "province", action: "approve-province" }), /不允许/)
+  }))
+  await withUserScope(provinceA2, () => withRequestState(state, async () => {
+    assert((await getKnowledgeUnitApi(unit.id, "province")).data.actions.includes("approve-province"))
+  }))
+  await withUserScope(provinceB, () => withRequestState(state, async () => {
+    assert(!(await getTodosApi("province")).data.some(todo => todo.sourceId === unit.id))
+  }))
+})
+
+test("同省不同地市不能抽取对方上传的文档，省级账号可以处理", async () => {
+  const state = initialState()
+  const cityA: User = { id: "a", username: "city-a", role: "city", organizationCode: "FJ-QZ", organizationName: "泉州", provinceCode: "FJ", provinceName: "福建", cityCode: "FJ-QZ", cityName: "泉州" }
+  const cityB: User = { ...cityA, id: "b", username: "city-b", organizationCode: "FJ-XM", organizationName: "厦门", cityCode: "FJ-XM", cityName: "厦门" }
+  const cityA2: User = { ...cityA, id: "d", username: "city-a-2" }
+  const province: User = { ...cityA, id: "c", username: "province-a", role: "province", organizationCode: "FJ", organizationName: "福建", cityCode: undefined, cityName: undefined }
+  const doc = await withUserScope(cityA, () => withRequestState(state, async () =>
+    (await uploadDocumentApi({ role: "city", name: "测试.docx", size: "1 MB", type: "常规报告", scene: "月度运行分析", tags: ["月度运行分析"] })).data))
+  await withUserScope(cityB, () => withRequestState(state, async () => {
+    assert.throws(() => getExtractableDocumentApi(doc.id, "city"), /无权抽取/)
+  }))
+  await withUserScope(cityA2, () => withRequestState(state, async () => {
+    assert.equal((await getExtractableDocumentApi(doc.id, "city")).data.id, doc.id)
+  }))
+  await withUserScope(province, () => withRequestState(state, async () => {
+    assert.equal((await getExtractableDocumentApi(doc.id, "province")).data.id, doc.id)
+  }))
+})
+
+test("分页列表以账号所属省市编码筛选", async () => {
+  const queries: { sql: string, values: unknown[] }[] = []
+  const pool = { query: async (sql: string, values: unknown[] = []) => {
+    queries.push({ sql, values })
+    if (sql.includes("payload->'access'")) return { rows: [{ access: {}, expert_queue: [] }] }
+    if (sql.includes("GROUP BY")) return { rows: [] }
+    if (sql.includes("knowledge_enum_options")) return { rows: [] }
+    if (sql.includes("SELECT data FROM knowledge_units")) return { rows: [] }
+    throw new Error(`Unexpected query: ${sql}`)
+  } } as unknown as Pool
+  const province: User = { id: "p", username: "province-a", role: "province", organizationCode: "FJ", organizationName: "福建", provinceCode: "FJ", provinceName: "福建" }
+  const city: User = { ...province, id: "c", username: "city-a", role: "city", organizationCode: "FJ-QZ", organizationName: "泉州", cityCode: "FJ-QZ", cityName: "泉州" }
+  await withUserScope(province, () => listUnitsPage(pool, "province", { lib: "mine" }))
+  assert(queries.some(query => query.sql.includes("data->>'provinceCode'") && query.values.includes("FJ")))
+  queries.length = 0
+  await withUserScope(city, () => listUnitsPage(pool, "city", { lib: "mine" }))
+  assert(queries.some(query => query.sql.includes("data->>'cityCode'") && query.values.includes("FJ-QZ")))
+})
+
+test("跨省文档列表按申请组织显示已授权状态", async () => {
+  const doc = initialState().documents.find(item => item.provinceCode === "FJ")!
+  const user: User = { id: "p", username: "gd-a", role: "province", organizationCode: "GD", organizationName: "广东", provinceCode: "GD", provinceName: "广东" }
+  const pool = { query: async (sql: string) => sql.includes("count(*)")
+    ? { rows: [{ total: "1" }] }
+    : { rows: [{ data: doc, access_status: "granted", has_file: true }] } } as unknown as Pool
+  const page = await withUserScope(user, () => listDocumentsPage(pool, "province", {}))
+  assert.equal(page.items[0].accessStatus, "granted")
+  assert.equal(page.items[0].locked, false)
 })
 
 test("带筛选参数的列表只接受 POST，并从请求体读取分页条件", async () => {

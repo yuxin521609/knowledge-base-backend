@@ -1,18 +1,23 @@
 import { randomUUID } from "node:crypto"
 import type { Pool } from "pg"
-import { ApiError, type RoleCode } from "./auth.js"
+import { ApiError, scopedRoleInfo, scopedUser, type RoleCode } from "./auth.js"
 import { parsePage } from "./knowledge/pagination.js"
 import { viewUnit, type MockState } from "./knowledge/service.js"
 
 /** 第一版沿用前端 Mock 的组织范围；正式接入组织系统时替换这里。 */
-const roleInfo: Record<RoleCode, { lib: string, city?: string, name: string }> = {
+const defaultRoleInfo: Record<RoleCode, { lib: string, city?: string, name: string }> = {
   fj: { lib: "福建", name: "福建 林工" },
   qz: { lib: "福建", city: "泉州", name: "泉州 郑工" },
   md: { lib: "蒙东", name: "蒙东 赵工" },
   cf: { lib: "蒙东", city: "赤峰", name: "赤峰 孙工" },
   hq: { lib: "通用库", name: "总部 知识运营组" },
-  ex: { lib: "", name: "王教授" }
+  ex: { lib: "", name: "王教授" },
+  province: { lib: "", name: "省级账号" },
+  city: { lib: "", name: "地市账号" }
 }
+const roleInfo = new Proxy(defaultRoleInfo as Record<RoleCode, { lib: string, city?: string, name: string }>, {
+  get(target, role: string) { return scopedRoleInfo(role as RoleCode, target[role as RoleCode]) }
+})
 
 const knowledgeTypes = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例"] as const
 
@@ -27,6 +32,8 @@ export interface Unit {
   by: string
   lib: string
   city?: string
+  provinceCode?: string
+  cityCode?: string
   lv: 0 | 1 | 2 | 3
   stage: "c0" | "c1" | "p" | "s" | "g"
   cites: number
@@ -88,25 +95,31 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
   const param = (value: unknown) => { values.push(value); return `$${values.length}` }
   const where: string[] = []
   const own = roleInfo[role]
+  const user = scopedUser()
   const stage = "data->>'stage'"
   if (own.city) {
-    const city = param(own.city)
-    where.push(`(${stage} NOT IN ('c0', 'c1') OR (data->>'city' = ${city} AND ${stage} IN ('c0', 'c1')))`)
+    const city = param(user?.role === role && user.cityCode ? user.cityCode : own.city)
+    const field = user?.role === role && user.cityCode ? "data->>'cityCode'" : "data->>'city'"
+    where.push(`(${stage} NOT IN ('c0', 'c1') OR (${field} = ${city} AND ${stage} IN ('c0', 'c1')))`)
   } else {
-    const lib = param(own.lib)
-    where.push(`(${stage} NOT IN ('c0', 'c1') OR (${stage} = 'c1' AND data->>'lib' = ${lib}))`)
+    const lib = param(user?.role === role && user.provinceCode ? user.provinceCode : own.lib)
+    const field = user?.role === role && user.provinceCode ? "data->>'provinceCode'" : "data->>'lib'"
+    where.push(`(${stage} NOT IN ('c0', 'c1') OR (${stage} = 'c1' AND ${field} = ${lib}))`)
   }
+  const ownField = user?.role === role && user.provinceCode && role !== "hq" && role !== "ex" ? "data->>'provinceCode'" : "data->>'lib'"
+  const ownValue = ownField === "data->>'provinceCode'" ? user!.provinceCode : own.lib
   if (filters.lib === "pub") where.push("data->>'lib' = '通用库'")
-  if (filters.lib === "mine") where.push(`data->>'lib' = ${param(own.lib)}`)
-  if (filters.lib === "other") where.push(`data->>'lib' NOT IN ('通用库', ${param(own.lib)})`)
+  if (filters.lib === "mine") where.push(`${ownField} = ${param(ownValue)}`)
+  if (filters.lib === "other") where.push(`data->>'lib' <> '通用库' AND ${ownField} <> ${param(ownValue)}`)
   if (filters.level && filters.level !== "all") where.push(`data->>'lv' = ${param(filters.level)}`)
   if (filters.source && filters.source !== "all") where.push(`data->>'how' = ${param(filters.source)}`)
   const keyword = filters.keyword?.trim()
   if (keyword) {
-    const grantedIds = Object.entries(state.access).filter(([key, request]) => key.startsWith(`${role}:`) && request.status === "granted").map(([, request]) => request.unitId)
+    const accessPrefix = user?.role === role && (role === "province" || role === "city") ? user.organizationCode : role
+    const grantedIds = Object.entries(state.access).filter(([key, request]) => key.startsWith(`${accessPrefix}:`) && request.status === "granted").map(([, request]) => request.unitId)
     const content = role === "hq" || role === "ex"
       ? "coalesce(data->>'content', '')"
-      : `CASE WHEN data->>'lib' NOT IN ('通用库', ${param(own.lib)}) AND NOT (id = ANY(${param(grantedIds)}::text[])) THEN '' ELSE coalesce(data->>'content', '') END`
+      : `CASE WHEN data->>'lib' <> '通用库' AND ${ownField} <> ${param(ownValue)} AND NOT (id = ANY(${param(grantedIds)}::text[])) THEN '' ELSE coalesce(data->>'content', '') END`
     where.push(`strpos(coalesce(data->>'title', '') || ${content}, ${param(keyword)}) > 0`)
   }
   const baseWhere = where.join(" AND ")
@@ -165,6 +178,8 @@ export async function createUnit(pool: Pool, role: RoleCode, input: Record<strin
     by: own.name,
     lib: own.lib,
     city: own.city,
+    provinceCode: scopedUser()?.provinceCode,
+    cityCode: scopedUser()?.cityCode,
     lv: 1,
     stage: own.city ? "c0" : own.lib === "通用库" ? "g" : "p",
     cites: 0,

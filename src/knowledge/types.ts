@@ -1,4 +1,4 @@
-export type RoleCode = "fj" | "qz" | "md" | "cf" | "hq" | "ex"
+export type RoleCode = "fj" | "qz" | "md" | "cf" | "hq" | "ex" | "province" | "city"
 export type KnowledgeType = "事实结论" | "因素机理" | "分析方法" | "问答对" | "研判案例"
 // c0/c1：地市确认与省级审核；p：省级库；s：共享审核；g：通用库。
 export type UnitStage = "c0" | "c1" | "p" | "s" | "g"
@@ -18,6 +18,8 @@ export interface KnowledgeUnit {
   by: string
   lib: string
   city?: string
+  provinceCode?: string
+  cityCode?: string
   lv: QualityLevel
   stage: UnitStage
   cites: number
@@ -88,6 +90,8 @@ export interface KnowledgeDocument {
   type: string
   lib: string
   scene: string
+  provinceCode?: string
+  cityCode?: string
   by: string
   uploadedAt?: string
   extractedCount: number

@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
+import { scopedRoleInfo, scopedUser } from "../auth.js"
+import { tagSeedRegion } from "./seed-region.js"
 import type { ApiResponseData, Candidate, DocumentFilters, DocumentView, Factor, KnowledgeDocument, KnowledgeType, KnowledgeUnit, LibrarySummary, OperationsData, QaAnswer, QaResult, RoleCode, SampleFile, TaxonomyActionInput, TodoItem, UnitAction, UnitFilters, UnitView, UploadDocumentInput } from "./types.js"
 
 const seed = JSON.parse(readFileSync(fileURLToPath(new URL("../../seed/full.json", import.meta.url)), "utf8"))
@@ -9,14 +11,19 @@ const seed = JSON.parse(readFileSync(fileURLToPath(new URL("../../seed/full.json
 const requestState = new AsyncLocalStorage<{ state: MockState, actor?: string }>()
 /** 前端原型的业务校验错误，由路由统一转换为 HTTP 状态码。 */
 export class BusinessError extends Error {}
-const roleInfo: Record<RoleCode, { lib: string, city?: string, name: string }> = {
+const defaultRoleInfo: Record<RoleCode, { lib: string, city?: string, name: string }> = {
   fj: { lib: "福建", name: "福建 林工" },
   qz: { lib: "福建", city: "泉州", name: "泉州 郑工" },
   md: { lib: "蒙东", name: "蒙东 赵工" },
   cf: { lib: "蒙东", city: "赤峰", name: "赤峰 孙工" },
   hq: { lib: "通用库", name: "总部 知识运营组" },
-  ex: { lib: "", name: "王教授" }
+  ex: { lib: "", name: "王教授" },
+  province: { lib: "", name: "省级账号" },
+  city: { lib: "", name: "地市账号" }
 }
+const roleInfo = new Proxy(defaultRoleInfo as Record<RoleCode, { lib: string, city?: string, name: string }>, {
+  get(target, role: string) { return scopedRoleInfo(role as RoleCode, target[role as RoleCode]) }
+})
 
 export interface MockState {
   units: KnowledgeUnit[]
@@ -41,8 +48,8 @@ export interface MockState {
 
 export function initialState(): MockState {
   return {
-    units: structuredClone(seed.units) as unknown as KnowledgeUnit[],
-    documents: structuredClone(seed.documents) as KnowledgeDocument[],
+    units: (structuredClone(seed.units) as KnowledgeUnit[]).map(tagSeedRegion),
+    documents: (structuredClone(seed.documents) as KnowledgeDocument[]).map(tagSeedRegion),
     access: {},
     documentAccess: {},
     documentAccessRequestedAt: {},
@@ -101,14 +108,34 @@ function requireDocument(id: string) {
 }
 
 function accessKey(role: RoleCode, id: string) {
-  return `${role}:${id}`
+  const user = scopedUser()
+  return `${user?.role === role && (role === "province" || role === "city") ? user.organizationCode : role}:${id}`
+}
+
+function sameProvince(item: { lib: string, provinceCode?: string }, role: RoleCode) {
+  const user = scopedUser()
+  if (user?.role === role) return !!item.provinceCode && item.provinceCode === user.provinceCode
+  return item.lib === roleInfo[role].lib
+}
+
+function sameCity(item: { lib: string, city?: string, provinceCode?: string, cityCode?: string }, role: RoleCode) {
+  const user = scopedUser()
+  if (user?.role === role) return sameProvince(item, role) && !!item.cityCode && item.cityCode === user.cityCode
+  return sameProvince(item, role) && !!item.city && item.city === roleInfo[role].city
+}
+
+function canManageDocument(doc: KnowledgeDocument, role: RoleCode) {
+  if (!sameProvince(doc, role)) return false
+  const user = scopedUser()
+  if (user?.role === role && user.cityCode) return doc.cityCode === user.cityCode
+  return true
 }
 
 function visible(unit: KnowledgeUnit, role: RoleCode) {
   // 地市草稿仅本市可见；待省审核内容仅本市和对应省级可见。
   const own = roleInfo[role]
-  if (unit.stage === "c0") return unit.city === own.city && !!own.city
-  if (unit.stage === "c1") return unit.city === own.city || (unit.lib === own.lib && !own.city)
+  if (unit.stage === "c0") return sameCity(unit, role) && !!own.city
+  if (unit.stage === "c1") return sameCity(unit, role) || (sameProvince(unit, role) && !own.city)
   return true
 }
 
@@ -122,7 +149,7 @@ function awaitingProvinceExpertReview(unit: KnowledgeUnit) {
 function locked(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db()) {
   // 他省知识保留目录可见，获授权前隐藏正文、来源和流转记录。
   const own = roleInfo[role]
-  return role !== "hq" && role !== "ex" && unit.lib !== "通用库" && unit.lib !== own.lib
+  return role !== "hq" && role !== "ex" && unit.lib !== "通用库" && !sameProvince(unit, role)
     && state.access[accessKey(role, unit.id)]?.status !== "granted"
 }
 
@@ -131,12 +158,12 @@ function actionsFor(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db
   if (locked(unit, role, state)) return state.access[accessKey(role, unit.id)]?.status === "pending" ? [] : ["request-access"]
   const own = roleInfo[role]
   const actions: UnitAction[] = []
-  if (own.city && unit.city === own.city && unit.stage === "c0") {
+  if (own.city && sameCity(unit, role) && unit.stage === "c0") {
     if (unit.returnReason) actions.push("revise-return")
     else if (unit.lv === 0) actions.push("confirm-city", "discard-city")
     else actions.push("submit-province")
   }
-  if (!own.city && role !== "hq" && role !== "ex" && unit.lib === own.lib) {
+  if (!own.city && role !== "hq" && role !== "ex" && sameProvince(unit, role)) {
     if (unit.stage === "c1") actions.push("approve-province", "approve-province-expert", "reject-city")
     if (unit.stage === "p" && unit.lv === 0) actions.push("recognize", "reject-draft")
     if (unit.stage === "p" && unit.lv === 1 && unit.returnReason) actions.push("revise-return")
@@ -262,12 +289,11 @@ export function manageTaxonomyApi(input: TaxonomyActionInput) {
 
 export function getKnowledgeUnitsApi(filters: UnitFilters) {
   // 先按可见性与筛选条件取列表，再转换为当前角色可见的内容。
-  const own = roleInfo[filters.role]
   const units = db().units.filter(unit => {
     if (!visible(unit, filters.role)) return false
     if (filters.lib === "pub" && unit.lib !== "通用库") return false
-    if (filters.lib === "mine" && unit.lib !== own.lib) return false
-    if (filters.lib === "other" && (unit.lib === "通用库" || unit.lib === own.lib)) return false
+    if (filters.lib === "mine" && !sameProvince(unit, filters.role)) return false
+    if (filters.lib === "other" && (unit.lib === "通用库" || sameProvince(unit, filters.role))) return false
     if (filters.type && filters.type !== "all" && unit.type !== filters.type) return false
     if (filters.level && filters.level !== "all" && unit.lv !== Number(filters.level)) return false
     if (filters.source && filters.source !== "all" && unit.how !== filters.source) return false
@@ -298,6 +324,8 @@ export function createKnowledgeUnitApi(input: { role: RoleCode, type: KnowledgeT
     by: actorName(input.role),
     lib: own.lib || "通用库",
     city: own.city,
+    provinceCode: scopedUser()?.provinceCode,
+    cityCode: scopedUser()?.cityCode,
     lv: 1,
     stage: own.city ? "c0" : own.lib === "通用库" ? "g" : "p",
     cites: 0,
@@ -352,6 +380,7 @@ export function runKnowledgeActionApi(input: { id: string, role: RoleCode, actio
       const origin = unit.lib
       unit.origin = origin
       unit.lib = "通用库"
+      unit.provinceCode = "HQ"
       unit.stage = "g"
       unit.trial = input.action === "trial"
       unit.scope = input.action === "trial" ? `试用：吉林、黑龙江（源自${origin}）` : `${input.shareScope || unit.shareScope || "全网"}（源自${origin}）`
@@ -369,11 +398,10 @@ export function runKnowledgeActionApi(input: { id: string, role: RoleCode, actio
 }
 
 export function getDocumentsApi(filters: DocumentFilters) {
-  const own = roleInfo[filters.role]
   const docs: DocumentView[] = db().documents.filter(doc => {
     if (filters.lib === "pub" && doc.lib !== "通用库") return false
-    if (filters.lib === "mine" && doc.lib !== own.lib) return false
-    if (filters.lib === "other" && (doc.lib === "通用库" || doc.lib === own.lib)) return false
+    if (filters.lib === "mine" && !sameProvince(doc, filters.role)) return false
+    if (filters.lib === "other" && (doc.lib === "通用库" || sameProvince(doc, filters.role))) return false
     return (!filters.type || filters.type === "all" || doc.type === filters.type)
       && (!filters.source || filters.source === "all" || doc.source === filters.source)
       && (!filters.keyword || [doc.name, doc.type, doc.lib, doc.scene, doc.by, doc.status, doc.source, doc.uploadedAt || ""].join(" ").toLowerCase().includes(filters.keyword.trim().toLowerCase()))
@@ -385,23 +413,23 @@ export function getDocumentsApi(filters: DocumentFilters) {
 export function viewDocument(doc: KnowledgeDocument, role: RoleCode, documentAccess: MockState["documentAccess"] = db().documentAccess): DocumentView {
   const own = roleInfo[role]
   const accessStatus = documentAccess[accessKey(role, doc.id)] || "none"
-  const isLocked = role !== "hq" && role !== "ex" && doc.lib !== "通用库" && doc.lib !== own.lib && accessStatus !== "granted"
+  const isLocked = role !== "hq" && role !== "ex" && doc.lib !== "通用库" && !sameProvince(doc, role) && accessStatus !== "granted"
   const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
   const preview = doc.status === "已抽取" && !doc.candidates.length ? (templates[doc.type] || []).slice(0, 3).map((item, index) => ({ ...item, id: `${doc.id}-preview-${index}`, status: "confirmed" as const })) : doc.candidates
-  return { ...structuredClone(doc), candidates: isLocked ? [] : structuredClone(preview), locked: isLocked, canExtract: doc.lib === own.lib, accessStatus }
+  return { ...structuredClone(doc), candidates: isLocked ? [] : structuredClone(preview), locked: isLocked, canExtract: canManageDocument(doc, role), accessStatus }
 }
 
 export function getDocumentApi(id: string, role: RoleCode) {
   const doc = requireDocument(id)
   const own = roleInfo[role]
   const granted = db().documentAccess[accessKey(role, id)] === "granted"
-  if (role !== "hq" && role !== "ex" && doc.lib !== "通用库" && doc.lib !== own.lib && !granted) throw new BusinessError("无权查看该文档")
+  if (role !== "hq" && role !== "ex" && doc.lib !== "通用库" && !sameProvince(doc, role) && !granted) throw new BusinessError("无权查看该文档")
   return result(structuredClone(doc))
 }
 
 export function requestDocumentAccessApi(id: string, role: RoleCode) {
   const doc = requireDocument(id)
-  if (role === "hq" || role === "ex" || doc.lib === roleInfo[role].lib || doc.lib === "通用库") throw new BusinessError("该文档无需授权")
+  if (role === "hq" || role === "ex" || sameProvince(doc, role) || doc.lib === "通用库") throw new BusinessError("该文档无需授权")
   const key = accessKey(role, id)
   if (db().documentAccess[key] === "granted") return result("该文档已授权")
   if (db().documentAccess[key] === "pending") return result("授权申请已提交")
@@ -412,11 +440,11 @@ export function requestDocumentAccessApi(id: string, role: RoleCode) {
   return result("已申请授权")
 }
 
-export function decideDocumentAccessApi(input: { id: string, role: RoleCode, requester: RoleCode, granted: boolean, reason?: string }) {
+export function decideDocumentAccessApi(input: { id: string, role: RoleCode, requester: string, granted: boolean, reason?: string }) {
   const doc = requireDocument(input.id)
   const own = roleInfo[input.role]
-  const key = accessKey(input.requester, input.id)
-  if (own.city || doc.lib !== own.lib || db().documentAccess[key] !== "pending") throw new BusinessError("无权处理该文档授权申请")
+  const key = `${input.requester}:${input.id}`
+  if (own.city || !sameProvince(doc, input.role) || db().documentAccess[key] !== "pending") throw new BusinessError("无权处理该文档授权申请")
   if (!input.granted && !input.reason?.trim()) throw new BusinessError("拒绝时请填写原因")
   db().documentAccess[key] = input.granted ? "granted" : "denied"
   save()
@@ -429,7 +457,7 @@ export function uploadDocumentApi(input: UploadDocumentInput) {
   if (!input.name.trim() || !input.type || !input.tags.length) throw new BusinessError("请选择文件、类型和标签")
   const doc: KnowledgeDocument = {
     id: `D${randomUUID()}`, name: input.name.trim(), size: input.size || "—", type: input.type,
-    lib: own.lib, scene: input.scene || input.tags[0], by: actorName(input.role), uploadedAt: today(),
+    lib: own.lib, provinceCode: scopedUser()?.provinceCode, cityCode: scopedUser()?.cityCode, scene: input.scene || input.tags[0], by: actorName(input.role), uploadedAt: today(),
     extractedCount: 0, status: "待抽取", source: "本库上传", tags: input.tags, candidates: []
   }
   db().documents.unshift(doc)
@@ -440,7 +468,7 @@ export function uploadDocumentApi(input: UploadDocumentInput) {
 export function syncPublishedDocumentsApi(role: RoleCode) {
   if (role === "ex") throw new BusinessError("当前角色不能同步成果")
   const lib = roleInfo[role].lib
-  const code = lib === "福建" ? "FJ" : lib === "蒙东" ? "MD" : "HQ"
+  const code = scopedUser()?.provinceCode || (lib === "福建" ? "FJ" : lib === "蒙东" ? "MD" : "HQ")
   // 同步记录按库判断；其他库已经同步，不影响当前库首次同步。
   if (db().documents.some(doc => doc.id === `CG-${code}-0`)) return result(0)
   const prefix = lib === "通用库" ? "全网" : lib
@@ -450,7 +478,7 @@ export function syncPublishedDocumentsApi(role: RoleCode) {
     ["【成果】高载能企业用电监测方法.pdf", "专题报告", "高载能", "2.2 MB", "058"]
   ]
   entries.forEach(([name, type, scene, size, number], index) => db().documents.unshift({
-    id: `CG-${code}-${index}`, name, type, lib, scene, size,
+    id: `CG-${code}-${index}`, name, type, lib, provinceCode: code, cityCode: scopedUser()?.cityCode, scene, size,
     by: `成果库同步 · CG-${code}-2026-${number}`, uploadedAt: "2026-11-28", extractedCount: 0,
     status: "待抽取", source: "经验成果库", tags: [scene], candidates: []
   }))
@@ -460,14 +488,14 @@ export function syncPublishedDocumentsApi(role: RoleCode) {
 
 export function getExtractableDocumentApi(id: string, role: RoleCode) {
   const doc = requireDocument(id)
-  if (doc.lib !== roleInfo[role].lib) throw new BusinessError("无权抽取该文档")
+  if (!canManageDocument(doc, role)) throw new BusinessError("无权抽取该文档")
   return result(structuredClone(doc))
 }
 
 export function startExtractionApi(id: string, role: RoleCode, selectedTypes?: KnowledgeType[], aiCandidates?: Omit<Candidate, "id" | "status">[]) {
   // 按文档类型或用户勾选的知识类型生成待校核候选项。
   const doc = requireDocument(id)
-  if (doc.lib !== roleInfo[role].lib) throw new BusinessError("无权抽取该文档")
+  if (!canManageDocument(doc, role)) throw new BusinessError("无权抽取该文档")
   let candidates = aiCandidates
   if (!candidates) {
     const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
@@ -488,7 +516,7 @@ export function startExtractionApi(id: string, role: RoleCode, selectedTypes?: K
 export function reviewCandidateApi(input: { documentId: string, candidateId: string, role: RoleCode, action: "confirm" | "discard" | "undo", content?: string, reason?: string }) {
   // 校核只修改候选状态；正式知识单元在完成抽取时统一创建。
   const doc = requireDocument(input.documentId)
-  if (doc.lib !== roleInfo[input.role].lib) throw new BusinessError("无权校核该文档")
+  if (!canManageDocument(doc, input.role)) throw new BusinessError("无权校核该文档")
   const candidate = doc.candidates.find(item => item.id === input.candidateId)
   if (!candidate || (input.action === "undo" ? candidate.status === "pending" : candidate.status !== "pending")) throw new BusinessError("候选知识当前状态不可处理")
   if (input.action === "undo") {
@@ -508,7 +536,7 @@ export function reviewCandidateApi(input: { documentId: string, candidateId: str
 export function completeExtractionApi(id: string, role: RoleCode) {
   // 仅将已确认的候选项入库，并更新文档抽取数量与状态。
   const doc = requireDocument(id)
-  if (doc.lib !== roleInfo[role].lib) throw new BusinessError("无权完成该文档入库")
+  if (!canManageDocument(doc, role)) throw new BusinessError("无权完成该文档入库")
   if (doc.status !== "待逐条校核") throw new BusinessError("文档当前不在校核阶段")
   const confirmed = doc.candidates.filter(item => item.status === "confirmed")
   if (!confirmed.length) throw new BusinessError("请至少确认一条候选知识")
@@ -518,6 +546,7 @@ export function completeExtractionApi(id: string, role: RoleCode) {
       id: `N${randomUUID()}-${index}`, type: candidate.type, title: candidate.title, content: candidate.content,
       src: `${doc.name} · ${candidate.src}`, scope: `${own.city || own.lib} · ${doc.tags.join("、")}`,
       until: "2028-12", by: actorName(role), lib: doc.lib, city: own.city,
+      provinceCode: doc.provinceCode, cityCode: scopedUser()?.cityCode,
       lv: 1, stage: own.city ? "c0" : doc.lib === "通用库" ? "g" : "p",
       cites: 0, hit: "—", how: "文档抽取", use: "待调用",
       log: [[today(), actorName(role), "抽取确认", `来自${doc.name}，置信度 ${candidate.conf}`]]
@@ -613,19 +642,20 @@ function makeTodos(role: RoleCode): TodoItem[] {
       checks: unit.stage === "s" ? ["去重：通用库无相同知识", "口径：与总部规范一致", `后验：${unit.hit}`, `适用范围：${unit.shareScope || "同类省份"}，需标注`] : undefined
     }] : []
   })
-  const accessTasks: TodoItem[] = Object.entries(db().access).filter(([, request]) => request.status === "pending" && request.lib === own.lib && !own.city).map(([key, request]) => ({
+  const accessTasks: TodoItem[] = Object.entries(db().access).filter(([, request]) => request.status === "pending" && !own.city && sameProvince(requireUnit(request.unitId), role)).map(([key, request]) => ({
     id: `access-${key}`, title: `${request.from}申请查看「${requireUnit(request.unitId).title}」`, category: "授权申请",
     sourceId: key, actions: ["grant-access", "deny-access"], status: "待处理", owner: request.from
   }))
   const documentAccessTasks: TodoItem[] = own.city || role === "ex" ? [] : Object.entries(db().documentAccess)
-    .filter(([key, status]) => status === "pending" && db().documents.some(doc => doc.id === key.slice(key.indexOf(":") + 1) && doc.lib === own.lib))
+    .filter(([key, status]) => status === "pending" && db().documents.some(doc => doc.id === key.slice(key.indexOf(":") + 1) && sameProvince(doc, role)))
     .map(([key]) => {
-      const requester = key.slice(0, key.indexOf(":")) as RoleCode
+      const requester = key.slice(0, key.indexOf(":"))
       const doc = requireDocument(key.slice(key.indexOf(":") + 1))
+      const requesterName = db().documentAccessRequestedBy[key] || requester
       return {
-        id: `document-access-${key}`, title: `${db().documentAccessRequestedBy[key] || roleInfo[requester].name}申请查看文档「${doc.name}」`,
+        id: `document-access-${key}`, title: `${requesterName}申请查看文档「${doc.name}」`,
         category: "文档授权", sourceId: key, actions: ["grant-document-access", "deny-document-access"] as ("grant-document-access" | "deny-document-access")[],
-        status: "待处理", owner: db().documentAccessRequestedBy[key] || roleInfo[requester].name
+        status: "待处理", owner: requesterName
       }
     })
   const supplementTasks: TodoItem[] = db().supplements.filter(item => item.content ? item.from === role : item.assignee === role).map(item => ({
@@ -709,7 +739,7 @@ export function getTodosApi(role: RoleCode) {
 
 export function handleAccessApi(input: { role: RoleCode, key: string, granted: boolean, reason?: string }) {
   const request = db().access[input.key]
-  if (!request || request.status !== "pending" || request.lib !== roleInfo[input.role].lib || roleInfo[input.role].city) throw new BusinessError("无权处理该申请")
+  if (!request || request.status !== "pending" || !sameProvince(requireUnit(request.unitId), input.role) || roleInfo[input.role].city) throw new BusinessError("无权处理该申请")
   if (!input.granted && !input.reason?.trim()) throw new BusinessError("拒绝时请填写原因")
   request.status = input.granted ? "granted" : "denied"
   requireUnit(request.unitId).log.push([today(), actorName(input.role), input.granted ? "同意授权" : "拒绝授权", input.reason || ""])

@@ -1,13 +1,33 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto"
+import { AsyncLocalStorage } from "node:async_hooks"
 import type { Pool } from "pg"
 
-export type RoleCode = "fj" | "qz" | "md" | "cf" | "hq" | "ex"
+export type RoleCode = "fj" | "qz" | "md" | "cf" | "hq" | "ex" | "province" | "city"
 
 export interface User {
   id: string
   username: string
   role: RoleCode
+  organizationCode: string
+  organizationName: string
+  provinceCode: string
+  provinceName: string
+  cityCode?: string
+  cityName?: string
 }
+
+const userScope = new AsyncLocalStorage<User>()
+export function scopedUser() { return userScope.getStore() }
+export function withUserScope<T>(user: User, action: () => T): T { return userScope.run(user, action) }
+
+export function scopedRoleInfo<T extends { lib: string, city?: string, name: string }>(role: RoleCode, fallback: T): T {
+  const user = scopedUser()
+  if (!user || user.role !== role || !user.provinceCode || !user.provinceName) return fallback
+  return { ...fallback, lib: role === "hq" ? "通用库" : role === "ex" ? "" : user.provinceName,
+    city: user.cityName, name: user.username, provinceCode: user.provinceCode, cityCode: user.cityCode } as T
+}
+
+const userColumns = "u.id, u.username, u.role, u.organization_code AS \"organizationCode\", o.name AS \"organizationName\", coalesce(p.code, o.code) AS \"provinceCode\", coalesce(p.name, o.name) AS \"provinceName\", CASE WHEN o.kind = 'city' THEN o.code END AS \"cityCode\", CASE WHEN o.kind = 'city' THEN o.name END AS \"cityName\""
 
 export class ApiError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -35,8 +55,8 @@ function tokenHash(token: string) {
 
 /** 登录后只把 Token 摘要写进数据库，原始 Token 仅返回给客户端。 */
 export async function login(pool: Pool, username: string, password: string) {
-  const { rows } = await pool.query<{ id: string, username: string, role: RoleCode, password_hash: string }>(
-    "SELECT id, username, role, password_hash FROM users WHERE username = $1", [username]
+  const { rows } = await pool.query<User & { password_hash: string }>(
+    `SELECT ${userColumns}, u.password_hash FROM users u JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE u.username = $1`, [username]
   )
   const account = rows[0]
   if (!account || !verifyPassword(password, account.password_hash)) throw new ApiError(401, "用户名或密码错误")
@@ -46,7 +66,8 @@ export async function login(pool: Pool, username: string, password: string) {
     "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '7 days')",
     [tokenHash(token), account.id]
   )
-  return { token, user: { id: account.id, username: account.username, role: account.role } }
+  const { password_hash: _passwordHash, ...user } = account
+  return { token, user }
 }
 
 /** 每个业务请求都从 Bearer Token 查用户身份，忽略前端展示用的角色选择。 */
@@ -54,9 +75,10 @@ export async function authenticatedUser(pool: Pool, authorization?: string): Pro
   if (!authorization?.startsWith("Bearer ")) throw new ApiError(401, "请先登录")
   const token = authorization.slice(7)
   const { rows } = await pool.query<User>(
-    "SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now()",
+    `SELECT ${userColumns} FROM sessions s JOIN users u ON u.id = s.user_id JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE s.token_hash = $1 AND s.expires_at > now()`,
     [tokenHash(token)]
   )
   if (!rows[0]) throw new ApiError(401, "登录已过期")
+  userScope.enterWith(rows[0])
   return rows[0]
 }

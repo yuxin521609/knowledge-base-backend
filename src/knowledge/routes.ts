@@ -1,7 +1,7 @@
 import multipart from "@fastify/multipart"
 import type { FastifyInstance, FastifyRequest } from "fastify"
 import type { Pool, PoolClient } from "pg"
-import { ApiError, authenticatedUser, type RoleCode } from "../auth.js"
+import { ApiError, authenticatedUser, scopedUser, type RoleCode } from "../auth.js"
 import { listUnitsPage } from "../units.js"
 import { listDocumentsPage } from "./documents.js"
 import { decodeUnitFilters, decodeUnitType, getUnitFilterOptions } from "./enums.js"
@@ -96,8 +96,8 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests/:requester/decision", (request, role) => {
     const input = body(request)
-    if (typeof input.granted !== "boolean" || !["fj", "qz", "md", "cf", "hq", "ex"].includes(params(request).requester)) throw new ApiError(400, "文档授权参数无效")
-    return service.decideDocumentAccessApi({ id: params(request).id, requester: params(request).requester as RoleCode, role, granted: input.granted, reason: input.reason as string | undefined })
+    if (typeof input.granted !== "boolean" || !/^[a-zA-Z0-9-]{2,64}$/.test(params(request).requester)) throw new ApiError(400, "文档授权参数无效")
+    return service.decideDocumentAccessApi({ id: params(request).id, requester: params(request).requester, role, granted: input.granted, reason: input.reason as string | undefined })
   })
   add("POST", "knowledge/documents/sync-published", (_request, role) => service.syncPublishedDocumentsApi(role))
   app.post("/api/knowledge/documents/:id/extractions", async (request) => {
@@ -149,7 +149,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const list = params(request).list
     if (!["rank", "tasks", "extensions", "taxonomyVersions", "typeRequests"].includes(list)) throw new ApiError(404, "运营列表不存在")
     const data = (await service.getOperationsApi(role)).data
-    const ownLib = { fj: "福建", qz: "福建", md: "蒙东", cf: "蒙东", hq: "通用库", ex: "" }[role]
+    const ownLib = scopedUser()?.provinceName || ({ fj: "福建", qz: "福建", md: "蒙东", cf: "蒙东", hq: "通用库", ex: "" } as Record<string, string>)[role] || ""
     const filters = requestFilters(request)
     const items: unknown[] = list === "extensions"
       ? data.extensions.filter(item => (role === "hq" || role === "ex" || item.prov === ownLib)

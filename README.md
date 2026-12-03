@@ -13,7 +13,9 @@ npx pnpm@10.28.0 seed
 npx pnpm@10.28.0 dev
 ```
 
-本机 `.env` 配置 `DATABASE_URL`、`KB_USER_PASSWORD` 等参数，文件已被 Git 忽略。首次登录用户名为 `admin`，密码查看本机 `.env` 的 `KB_USER_PASSWORD`。新增用户前先设置密码，再运行 `npx pnpm@10.28.0 user:create 用户名 角色`；角色为 `fj`、`qz`、`md`、`cf`、`hq`、`ex`。
+本机 `.env` 配置 `DATABASE_URL`、`KB_USER_PASSWORD` 等参数，文件已被 Git 忽略。首次登录用户名为 `admin`，密码查看本机 `.env` 的 `KB_USER_PASSWORD`。创建账号时从环境变量读取新密码，并指定账号角色与组织编码；现有六类角色继续可用。
+
+地区归属保存在 `organizations` 表，账号通过 `users.organization_code` 绑定组织。同一省或地市可创建多个账号。新增地区时先运行 `pnpm org:create <省代码> <省名> province`，再运行 `pnpm org:create <市代码> <市名> city <省代码>`；代码使用稳定大写标识，例如 `GD`、`GD-GZ`。随后运行 `pnpm user:create <用户名> province <省代码>` 或 `pnpm user:create <用户名> city <市代码>`。旧六类角色及账号保留，迁移会自动为其绑定原有地区。知识和文档记录保存 `provinceCode`，地市知识和新上传文档另存 `cityCode`；列表和审核以登录账号的组织编码判断，不能由前端传参改变。新地区在数据库中创建后即可注册账号，无须新增一张省份业务表。
 
 当前数据库的六个登录账号对应如下；角色调整后，`admin01`～`admin05` 需要重新登录，原密码不变。
 
