@@ -1,10 +1,62 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { Pool } from "pg"
+import * as XLSX from "xlsx"
 import { buildApp } from "../src/app.js"
 import { decodeUnitType } from "../src/knowledge/enums.js"
+import { extractCandidatesWithAi, extractDocumentText, parseAiCandidatesForTest } from "../src/knowledge/ai.js"
+
+test("AI 结构化结果只保留允许的知识类型并规范置信度", () => {
+  const candidates = parseAiCandidatesForTest(JSON.stringify({ candidates: [
+    { type: "研判案例", title: "案例标题", content: "现象：用电下降", src: "第 3 页", confidence: 1.2, need: "核对数据" },
+    { type: "未知类型", title: "不应入库", content: "内容", confidence: 0.9 },
+    { type: "事实结论", title: "", content: "缺少标题", confidence: 0.8 }
+  ] }), ["研判案例"])
+  assert.deepEqual(candidates, [{
+    type: "研判案例", title: "案例标题", content: "现象：用电下降", src: "第 3 页", conf: "100%", need: "核对数据"
+  }])
+})
+
+test("Excel 原文可解析，并将其送入 AI 接口生成候选", async () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["地区", "负荷"], ["泉州", 123]]), "月报")
+  const text = await extractDocumentText("月报.xlsx", Buffer.from(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" })))
+  assert.match(text, /【月报】/)
+  assert.match(text, /泉州,123/)
+  const previousFetch = globalThis.fetch
+  const previousKey = process.env.AI_API_KEY
+  process.env.AI_API_KEY = "test-key"
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(String(options?.body))
+    assert.match(request.messages[1].content, /泉州,123/)
+    assert.equal(options?.headers && (options.headers as Record<string, string>).Authorization, "Bearer test-key")
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ candidates: [
+      { type: "事实结论", title: "泉州负荷", content: "泉州负荷为 123", confidence: 0.8 }
+    ] }) } }] }), { status: 200 })
+  }
+  try {
+    const candidates = await extractCandidatesWithAi({ filename: "月报.xlsx", documentType: "常规报告", selectedTypes: ["事实结论"], text })
+    assert.equal(candidates[0]?.title, "泉州负荷")
+    assert.equal(candidates[0]?.conf, "80%")
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = previousKey
+  }
+})
 import { paginate, parsePage } from "../src/knowledge/pagination.js"
-import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, syncPublishedDocumentsApi, withRequestState } from "../src/knowledge/service.js"
+import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getExtractableDocumentApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, startExtractionApi, syncPublishedDocumentsApi, withRequestState } from "../src/knowledge/service.js"
+
+test("文档抽取只允许所属库，AI 候选待人工确认", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    assert.throws(() => getExtractableDocumentApi("D2", "md"), /无权抽取/)
+    assert.throws(() => startExtractionApi("D2", "md", undefined, [{ type: "事实结论", title: "测试", content: "内容", src: "原文", conf: "80%", need: "核对" }]), /无权抽取/)
+    const extracted = (await startExtractionApi("D2", "fj", ["事实结论"], [{ type: "事实结论", title: "测试", content: "内容", src: "原文", conf: "80%", need: "核对" }])).data
+    assert.equal(extracted.extractionMode, "ai")
+    assert.equal(extracted.candidates[0]?.status, "pending")
+  })
+})
 
 test("带筛选参数的列表只接受 POST，并从请求体读取分页条件", async () => {
   const queries: { sql: string, values: unknown[] }[] = []

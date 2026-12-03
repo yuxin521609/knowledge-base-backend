@@ -96,6 +96,7 @@ export interface KnowledgeDocument {
   source: string
   tags: string[]
   candidates: Candidate[]
+  extractionMode?: "ai" | "template"
 }
 
 export interface DocumentFilters {

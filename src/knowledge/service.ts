@@ -458,18 +458,28 @@ export function syncPublishedDocumentsApi(role: RoleCode) {
   return result(entries.length)
 }
 
-export function startExtractionApi(id: string, role: RoleCode, selectedTypes?: KnowledgeType[]) {
+export function getExtractableDocumentApi(id: string, role: RoleCode) {
+  const doc = requireDocument(id)
+  if (doc.lib !== roleInfo[role].lib) throw new BusinessError("无权抽取该文档")
+  return result(structuredClone(doc))
+}
+
+export function startExtractionApi(id: string, role: RoleCode, selectedTypes?: KnowledgeType[], aiCandidates?: Omit<Candidate, "id" | "status">[]) {
   // 按文档类型或用户勾选的知识类型生成待校核候选项。
   const doc = requireDocument(id)
   if (doc.lib !== roleInfo[role].lib) throw new BusinessError("无权抽取该文档")
-  const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
-  const defaults = templates[doc.type]
-  const configuredTypes = selectedTypes?.length ? selectedTypes : db().typeTemplates[doc.type]
-  const candidates = selectedTypes?.length || !defaults
-    ? Object.values(templates).flat().filter((item, index, all) => configuredTypes?.includes(item.type) && all.findIndex(candidate => candidate.type === item.type && candidate.title === item.title) === index)
-    : defaults
+  let candidates = aiCandidates
+  if (!candidates) {
+    const templates = seed.candidateTemplates as Record<string, Omit<Candidate, "id" | "status">[]>
+    const defaults = templates[doc.type]
+    const configuredTypes = selectedTypes?.length ? selectedTypes : db().typeTemplates[doc.type]
+    candidates = selectedTypes?.length || !defaults
+      ? Object.values(templates).flat().filter((item, index, all) => configuredTypes?.includes(item.type) && all.findIndex(candidate => candidate.type === item.type && candidate.title === item.title) === index)
+      : defaults
+  }
   if (!candidates.length) throw new BusinessError("所选模板没有可抽取的知识类型")
   doc.candidates = candidates.map((item, index) => ({ ...item, id: `${doc.id}-C${index + 1}`, status: "pending" }))
+  doc.extractionMode = aiCandidates ? "ai" : "template"
   doc.status = "待逐条校核"
   save()
   return result(structuredClone(doc))

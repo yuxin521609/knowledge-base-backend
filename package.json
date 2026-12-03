@@ -18,10 +18,14 @@
     "@fastify/multipart": "9.3.0",
     "dotenv": "^17.0.0",
     "fastify": "^5.0.0",
-    "pg": "^8.0.0"
+    "mammoth": "1.10.0",
+    "pdf-parse": "1.1.1",
+    "pg": "^8.0.0",
+    "xlsx": "0.18.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/pdf-parse": "1.1.5",
     "@types/pg": "^8.0.0",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0"

@@ -5,6 +5,7 @@ import { ApiError, authenticatedUser, type RoleCode } from "../auth.js"
 import { listUnitsPage } from "../units.js"
 import { listDocumentsPage } from "./documents.js"
 import { decodeUnitFilters, decodeUnitType, getUnitFilterOptions } from "./enums.js"
+import { aiConfigured, extractCandidatesWithAi, extractDocumentText } from "./ai.js"
 import { paginate } from "./pagination.js"
 import * as service from "./service.js"
 import { withBusinessState } from "./storage.js"
@@ -99,7 +100,35 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     return service.decideDocumentAccessApi({ id: params(request).id, requester: params(request).requester as RoleCode, role, granted: input.granted, reason: input.reason as string | undefined })
   })
   add("POST", "knowledge/documents/sync-published", (_request, role) => service.syncPublishedDocumentsApi(role))
-  add("POST", "knowledge/documents/:id/extractions", (request, role) => service.startExtractionApi(params(request).id, role, body(request).selectedTypes as KnowledgeType[] | undefined))
+  app.post("/api/knowledge/documents/:id/extractions", async (request) => {
+    const user = await authenticatedUser(pool, request.headers.authorization)
+    const id = params(request).id
+    const requestedTypes = body(request).selectedTypes
+    const allowedTypes: KnowledgeType[] = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例"]
+    if (requestedTypes !== undefined && (!Array.isArray(requestedTypes) || requestedTypes.some(type => !allowedTypes.includes(type)))) throw new ApiError(400, "知识类型参数无效")
+    const selectedTypes = requestedTypes as KnowledgeType[] | undefined
+    const doc = await withBusinessState(pool, () => callService(async () => service.getExtractableDocumentApi(id, user.role)), user.username)
+    let aiCandidates: Awaited<ReturnType<typeof extractCandidatesWithAi>> | undefined
+    if (aiConfigured()) {
+      const { rows } = await pool.query<{ filename: string, contents: Buffer }>("SELECT filename, contents FROM document_files WHERE document_id = $1", [id])
+      if (!rows[0]) throw new ApiError(400, "该文档没有可解析的原文件")
+      let text: string
+      try {
+        text = await extractDocumentText(rows[0].filename, rows[0].contents)
+      } catch (error) {
+        throw new ApiError(400, error instanceof Error ? error.message : "文档解析失败")
+      }
+      if (!text) throw new ApiError(400, "文档没有可提取的文字，请上传可复制文字的文件")
+      try {
+        aiCandidates = await extractCandidatesWithAi({ filename: rows[0].filename, documentType: doc.data.type, selectedTypes, text })
+        if (!aiCandidates.length) throw new ApiError(422, "AI 未提取出符合条件的候选知识，请调整类型或文档内容")
+      } catch (error) {
+        if (error instanceof ApiError) throw error
+        throw new ApiError(502, error instanceof Error ? error.message : "AI 提取失败")
+      }
+    }
+    return withBusinessState(pool, () => callService(async () => service.startExtractionApi(id, user.role, selectedTypes, aiCandidates)), user.username)
+  })
   add("POST", "knowledge/documents/:documentId/candidates/:candidateId", (request, role) => service.reviewCandidateApi({ ...body(request), documentId: params(request).documentId, candidateId: params(request).candidateId, role } as Parameters<typeof service.reviewCandidateApi>[0]))
   add("POST", "knowledge/documents/:id/complete", (request, role) => service.completeExtractionApi(params(request).id, role))
 
@@ -146,7 +175,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
       else fields[part.fieldname] = String(part.value)
     }
     if (!file) throw new ApiError(400, "请选择要上传的文件")
-    if (!/\.(pdf|doc|docx|xls|xlsx)$/i.test(file.name)) throw new ApiError(400, "只支持 PDF、Word 和 Excel 文件")
+    if (!/\.(pdf|docx|xls|xlsx)$/i.test(file.name)) throw new ApiError(400, "只支持 PDF、DOCX 和 Excel 文件")
     return withBusinessState(pool, async (client: PoolClient) => {
       const result = await callService(() => service.uploadDocumentApi({
         role: user.role, name: file.name, size: `${(file.contents.length / 1024 / 1024).toFixed(1)} MB`,

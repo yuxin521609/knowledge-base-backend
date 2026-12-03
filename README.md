@@ -46,11 +46,13 @@ npx pnpm@10.28.0 dev
 
 知识筛选选项和流转阶段保存在 `knowledge_enum_options` 表，由 `GET /units/filter-options` 返回 `code`、中文 `label` 和历史数据值 `storedValue`，前端显示以接口返回的 `label` 为准。流转阶段 `c0`、`c1`、`p`、`s`、`g` 分别表示地市待确认、省级审核中、省级库、总部审核中、通用库。`POST /units/list-page` 的 `type` 使用 `fact`、`mechanism`、`method`、`qa`、`case`，`source` 使用 `extracted`、`manual`、`workflow`；`lib` 使用 `pub`、`mine`、`other`，`level` 使用 `0`～`3`。筛选项均可传 `all`，返回的 `counts` 也以知识类型代码为键。`POST /units/add` 的 `type` 使用知识类型代码。后端按表中的 `stored_value` 查询已有中文数据，不需要迁移历史知识记录。
 
-上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持 PDF、Word、Excel，单文件上限 20 MB。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
+上传文档使用 `multipart/form-data`，包含 `file`、`type`、`scene` 和可重复的 `tags` 字段。支持含可提取文字的 PDF、DOCX、XLS、XLSX，单文件上限 20 MB；旧版 `.doc` 请先转成 DOCX。文件内容存入 PostgreSQL 的 `document_files` 表，文档流程和知识单元分别保存在 `knowledge_state` 与 `knowledge_units`。数据库位于华为云服务器，服务器上的 PostgreSQL 只监听本机地址；本地开发通过 SSH 隧道连接。
 
 跨库文档授权申请会进入文档所属库的待办，不再自动通过。所属库的省级账号调用审批接口，`:requester` 填申请人的角色代码，请求体填 `{ "granted": true }`；拒绝时填 `{ "granted": false, "reason": "原因" }`。批准后申请方才能查看详情和下载文件。新建知识、上传文档和操作记录使用实际登录用户名。
 
-当前抽取候选、问答匹配和运营数字沿用原型规则及样例，尚未接入真正的文件解析或 AI 模型。前端开发环境通过 `VITE_BASE_URL` 调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件；种子文档只有目录元数据。
+配置 `AI_API_KEY` 后，`POST /documents/:id/extractions` 会从数据库读取原文件，在后端提取文字并调用 OpenAI 兼容的 `/chat/completions` 接口生成候选；可选配置 `AI_BASE_URL`（默认 `https://api.openai.com/v1`）、`AI_MODEL`（默认 `gpt-4o-mini`）和 `AI_TIMEOUT_MS`（默认 120000）。文档文字最多发送前 120000 个字符给模型，请确认所选服务允许处理该文档。模型返回的候选仅进入待校核状态，人工确认并调用完成入库接口后才生成知识单元。扫描版 PDF 如无可提取文字会报错，解析和 AI 请求失败也会返回错误，不会生成伪造候选。
+
+未配置 `AI_API_KEY` 时，抽取仍使用原型模板，返回 `extractionMode: "template"`，前端明确标注“演示候选”；真实模型结果返回 `extractionMode: "ai"`。种子文档只有目录元数据，在 AI 模式下须先上传原文件才能抽取。问答匹配和运营数字仍沿用原型规则及样例。前端开发环境通过 `VITE_BASE_URL` 调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件。
 
 ## 云服务器部署
 
