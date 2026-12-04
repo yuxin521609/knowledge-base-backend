@@ -139,6 +139,7 @@ test("跨省文档列表按申请组织显示已授权状态", async () => {
 
 test("带筛选参数的列表只接受 POST，并从请求体读取分页条件", async () => {
   const queries: { sql: string, values: unknown[] }[] = []
+  const sampleUnit = initialState().units.find(unit => unit.id === "F1")!
   const pool = { query: async (sql: string, values: unknown[] = []) => {
     queries.push({ sql, values })
     if (sql.includes("FROM sessions")) return { rows: [{ id: "u1", username: "admin02", role: "fj" }] }
@@ -150,7 +151,7 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
     ] }
     if (sql.includes("payload->'access'")) return { rows: [{ access: {}, expert_queue: [] }] }
     if (sql.includes("GROUP BY data->>'type'")) return { rows: [{ type: "事实结论", count: "12" }] }
-    if (sql.includes("SELECT data FROM knowledge_units")) return { rows: [] }
+    if (sql.includes("SELECT data FROM knowledge_units")) return { rows: [{ data: sampleUnit }] }
     if (sql.includes("SELECT count(*) AS total")) return { rows: [{ total: "12" }] }
     if (sql.includes("SELECT d.data")) return { rows: [] }
     throw new Error(`Unexpected query: ${sql}`)
@@ -167,6 +168,7 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
     assert.equal(units.json().data.page, 2)
     assert.equal(units.json().data.total, 12)
     assert.equal(units.json().data.counts.fact, 12)
+    assert.equal(units.json().data.items[0].flowStatus, "后验验证")
     assert(queries.some(query => query.sql.includes("strpos(") && query.values.includes("测试02")))
     assert(queries.some(query => query.sql.includes("GROUP BY data->>'type'") && query.values.includes("人工录入")))
     assert(queries.some(query => query.sql.includes("ORDER BY created_at") && query.values.includes(10)))
@@ -186,12 +188,15 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
   }
 })
 
-test("列表页码默认 1/10，越界参数拒绝，末页如实返回总数", () => {
+test("列表页码默认 1/10，支持 20 和 50 条，越界参数拒绝，末页如实返回总数", () => {
   const items = Array.from({ length: 23 }, (_, index) => index + 1)
   assert.deepEqual(parsePage({}), { page: 1, pageSize: 10, offset: 0 })
+  assert.deepEqual(parsePage({ page: "2", pageSize: "20" }), { page: 2, pageSize: 20, offset: 20 })
+  assert.deepEqual(parsePage({ pageSize: "50" }), { page: 1, pageSize: 50, offset: 0 })
   assert.deepEqual(paginate(items, { page: "3" }), { items: [21, 22, 23], total: 23, page: 3, pageSize: 10, hasMore: false })
+  assert.deepEqual(paginate(items, { page: "2", pageSize: "20" }), { items: [21, 22, 23], total: 23, page: 2, pageSize: 20, hasMore: false })
   assert.throws(() => parsePage({ page: "0" }), /页码无效/)
-  assert.throws(() => parsePage({ pageSize: "11" }), /每页最多查询 10 条/)
+  assert.throws(() => parsePage({ pageSize: "51" }), /每页最多查询 50 条/)
 })
 
 test("跨库文档保持待审批，只有所属省能授权", async () => {

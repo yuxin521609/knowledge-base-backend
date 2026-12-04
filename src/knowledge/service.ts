@@ -180,6 +180,23 @@ function actionsFor(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db
   return actions
 }
 
+function flowStatus(unit: KnowledgeUnit) {
+  const inProvince = ["p", "s", "g"].includes(unit.stage)
+  const headquartersOrigin = unit.lib === "通用库" && !unit.origin
+  const steps: [string, boolean][] = unit.city
+    ? [["地市录入", true], ["地市确认", unit.lv >= 1 || unit.stage !== "c0"], ["省级审核", inProvince], ["入省级库", inProvince]]
+    : headquartersOrigin ? [["总部录入", true], ["总部认可", unit.lv >= 1]]
+      : [["省级录入", true], ["省级认可", unit.lv >= 1]]
+  steps.push(["专家认证", unit.lv >= 2])
+  if (!headquartersOrigin) steps.push(["省级认可专家认证", unit.lv >= 2 && !awaitingProvinceExpertReview(unit)])
+  steps.push(["后验验证", unit.lv >= 3])
+  if (!headquartersOrigin && unit.type !== "事实结论")
+    steps.push(["申请共享", unit.stage === "s" || unit.stage === "g"], ["总部审核", unit.stage === "g"], ["入通用库", unit.stage === "g"])
+  const current = steps.find(([_, done]) => !done)
+  const last = steps.at(-1)!
+  return unit.trial && (!current || current === last) ? `${last[0]}（试用）` : (current || last)[0]
+}
+
 /** 列表和详情共用同一套角色视图，避免分页查询遗漏授权或操作按钮。 */
 export function viewUnit(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db()): UnitView {
   // 向页面返回角色视图，集中处理内容脱敏和可执行动作。
@@ -187,6 +204,7 @@ export function viewUnit(unit: KnowledgeUnit, role: RoleCode, state: AccessState
   const accessStatus = state.access[accessKey(role, unit.id)]?.status
   return {
     ...structuredClone(unit),
+    flowStatus: flowStatus(unit),
     expertReviewPending: awaitingProvinceExpertReview(unit),
     content: isLocked ? "" : unit.content,
     src: isLocked ? "" : unit.src,

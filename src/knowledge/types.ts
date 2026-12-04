@@ -38,6 +38,7 @@ export interface KnowledgeUnit {
 }
 
 export interface UnitView extends KnowledgeUnit {
+  flowStatus: string
   locked: boolean
   accessStatus: "none" | "pending" | "granted" | "denied"
   actions: UnitAction[]
