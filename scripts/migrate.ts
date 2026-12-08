@@ -8,6 +8,7 @@ const client = await pool.connect()
 try {
   // 一次迁移和版本记录放在同一事务中，失败时不会留下半套表结构。
   await client.query("BEGIN")
+  await client.query("SELECT pg_advisory_xact_lock(73421609)")
   await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
   for (const name of (await readdir(resolve("migrations"))).filter(file => file.endsWith(".sql")).sort()) {
     const done = await client.query("SELECT 1 FROM schema_migrations WHERE name = $1", [name])

@@ -44,7 +44,11 @@ npx pnpm@10.28.0 dev
 | 分类 | `GET /taxonomy`、`GET /taxonomy/document-templates`、`POST /taxonomy/actions`、`POST /taxonomy/tags/:name/decision` |
 | 待办与运营 | `POST /todos/list-page`、`POST /todos/expert-mention`、`POST /access-requests/:key/decision`、`GET /operations`、`POST /operations/:list/list-page`、`POST /operations/tasks/:id/run` |
 
-所有记录列表都通过 POST 请求体传入筛选条件及 `page/pageSize`，从第 1 页开始，默认且最多每页 10 条。`POST /units/list-page`、`/documents/list-page`、`/todos/list-page`、`/libraries/list-page`、`/questions/samples/list-page`、`/documents/sample-files/list-page`、`/factors/list-page` 和 `/operations/:list/list-page` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`。知识和文档列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`GET /overview` 和 `GET /operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
+所有记录列表都通过 POST 请求体传入筛选条件及 `page/pageSize`，从第 1 页开始，默认每页 10 条，最多 50 条。`POST /units/list-page`、`/documents/list-page`、`/todos/list-page`、`/libraries/list-page`、`/questions/samples/list-page`、`/documents/sample-files/list-page`、`/factors/list-page` 和 `/operations/:list/list-page` 返回 `data.items`、`total`、`page`、`pageSize`、`hasMore`；知识列表还返回分类 `counts`。运营列表的 `:list` 可为 `rank`、`tasks`、`extensions`、`taxonomyVersions`、`typeRequests`、`reminders`、`rules`。知识、文档和规则列表在 PostgreSQL 内筛选分页；待办及运营流程记录仍由业务状态快照生成，在服务端分页。`GET /overview` 和 `GET /operations` 只返回统计与分类配置，分类字典及模板保持完整配置对象。
+
+运营概览与 Java 后端保持相同接口：`GET /operations` 返回 `home`（角色标题、文档、可见知识及规则数量），KPI 和贡献排行由业务数据统计；库房列表返回 `mine/permission`。`POST /operations/reminders/list-page` 返回当前身份的待办、共享申请和运营任务入口；`POST /operations/rules/list-page` 返回规则说明、公式、参数、范围及版本。`007_operations_rules.sql` 在现有数据库中创建 `knowledge_rules` 表，导入原型的 26 条规则；迁移可重复执行，不覆盖已有规则，不新建数据库。治理任务仍保留原有任务及持久化处理状态。
+
+扩展标签新增需非空名称和已有场景或因素分类，同省禁止重名。`POST /taxonomy/actions` 支持地市新增、省级确认、申请纳入统一体系及总部审批；总部处理跨省同名标签需传 `province`，其他用户只能处理本省标签。`POST /taxonomy/tags/:name/decision` 支持省级 `confirm` 或 `merge`（需本省已有标签 `target`）；合并保存 `mergedInto`、累计使用数并更新本省文档标签和知识适用范围。标签及审批保存在已有 `knowledge_state.payload`，知识引用保存在 `knowledge_units.data`。
 
 知识筛选选项和流转阶段保存在 `knowledge_enum_options` 表，由 `GET /units/filter-options` 返回 `code`、中文 `label` 和历史数据值 `storedValue`，前端显示以接口返回的 `label` 为准。流转阶段 `c0`、`c1`、`p`、`s`、`g` 分别表示地市待确认、省级审核中、省级库、总部审核中、通用库。`POST /units/list-page` 的 `type` 使用 `fact`、`mechanism`、`method`、`qa`、`case`，`source` 使用 `extracted`、`manual`、`workflow`；`lib` 使用 `pub`、`mine`、`other`，`level` 使用 `0`～`3`。筛选项均可传 `all`，返回的 `counts` 也以知识类型代码为键。`POST /units/add` 的 `type` 使用知识类型代码。后端按表中的 `stored_value` 查询已有中文数据，不需要迁移历史知识记录。
 
@@ -54,7 +58,7 @@ npx pnpm@10.28.0 dev
 
 配置 `AI_API_KEY` 后，`POST /documents/:id/extractions` 会从数据库读取原文件，在后端提取文字并调用 OpenAI 兼容的 `/chat/completions` 接口生成候选；可选配置 `AI_BASE_URL`（默认 `https://api.openai.com/v1`）、`AI_MODEL`（默认 `gpt-4o-mini`）和 `AI_TIMEOUT_MS`（默认 120000）。文档文字最多发送前 120000 个字符给模型，请确认所选服务允许处理该文档。模型返回的候选仅进入待校核状态，人工确认并调用完成入库接口后才生成知识单元。扫描版 PDF 如无可提取文字会报错，解析和 AI 请求失败也会返回错误，不会生成伪造候选。
 
-未配置 `AI_API_KEY` 时，抽取仍使用原型模板，返回 `extractionMode: "template"`，前端明确标注“演示候选”；真实模型结果返回 `extractionMode: "ai"`。种子文档只有目录元数据，在 AI 模式下须先上传原文件才能抽取。问答匹配和运营数字仍沿用原型规则及样例。前端开发环境通过 `VITE_BASE_URL` 调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件。
+未配置 `AI_API_KEY` 时，抽取仍使用原型模板，返回 `extractionMode: "template"`，前端明确标注“演示候选”；真实模型结果返回 `extractionMode: "ai"`。种子文档只有目录元数据，在 AI 模式下须先上传原文件才能抽取。问答匹配仍沿用原型规则及样例。前端开发环境通过 `VITE_BASE_URL` 调用本服务，离线演示时可启用前端 Mock。文档列表的 `hasFile` 表示数据库中是否保存了原文件。
 
 ## 云服务器部署
 

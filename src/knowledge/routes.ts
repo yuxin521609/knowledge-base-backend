@@ -1,18 +1,18 @@
 import multipart from "@fastify/multipart"
 import type { FastifyInstance, FastifyRequest } from "fastify"
 import type { Pool, PoolClient } from "pg"
-import { ApiError, authenticatedUser, scopedUser, type RoleCode } from "../auth.js"
+import { ApiError, authenticatedUser, scopedUser, withUserScope, type RoleCode } from "../auth.js"
 import { listUnitsPage } from "../units.js"
 import { listDocumentsPage } from "./documents.js"
 import { decodeUnitFilters, decodeUnitType, getUnitFilterOptions } from "./enums.js"
 import { aiConfigured, extractCandidatesWithAi, extractDocumentText } from "./ai.js"
-import { paginate } from "./pagination.js"
+import { paginate, parsePage } from "./pagination.js"
 import * as service from "./service.js"
 import { withBusinessState } from "./storage.js"
-import type { ApiResponseData, CreateUnitInput, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
+import type { ApiResponseData, CreateUnitInput, KnowledgeRule, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
 
 type Method = "GET" | "POST"
-type Handler = (request: FastifyRequest, role: RoleCode) => Promise<ApiResponseData<unknown>>
+type Handler = (request: FastifyRequest, role: RoleCode, client: PoolClient) => Promise<ApiResponseData<unknown>>
 
 function params(request: FastifyRequest) {
   return request.params as Record<string, string>
@@ -37,7 +37,7 @@ async function callService<T>(action: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof ApiError) throw error
     if (error instanceof service.BusinessError) {
-      const status = /不存在/.test(error.message) ? 404 : /无权|仅.*可|不能|不允许|需.*授权/.test(error.message) ? 403 : 400
+      const status = /不存在/.test(error.message) ? 404 : /无权|仅.*可|不能(?!为空)|不允许|需.*授权/.test(error.message) ? 403 : 400
       throw new ApiError(status, error.message)
     }
     if (error instanceof TypeError) throw new ApiError(400, "请求参数无效")
@@ -52,7 +52,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   function add(method: Method, url: string, handler: Handler) {
     app.route({ method, url: `/api/${url}`, handler: async (request) => {
       const user = await authenticatedUser(pool, request.headers.authorization)
-      return withBusinessState(pool, () => callService(() => handler(request, user.role)), user.username)
+      return withUserScope(user, () => withBusinessState(pool, client => callService(() => handler(request, user.role, client)), user.username))
     } })
   }
 
@@ -60,7 +60,10 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const { libraries: _libraries, ...overview } = (await service.getOverviewApi(role)).data
     return { code: 0, data: overview, message: "操作成功" }
   })
-  add("POST", "knowledge/libraries/list-page", async (request, role) => pageResponse((await service.getOverviewApi(role)).data.libraries, requestFilters(request)))
+  add("POST", "knowledge/libraries/list-page", async (request, role, client) => {
+    const { rows } = await client.query<{ name: string }>("SELECT name FROM organizations WHERE kind = 'province' ORDER BY code")
+    return pageResponse((await service.getOverviewApi(role, rows.map(row => row.name))).data.libraries, requestFilters(request))
+  })
   add("POST", "knowledge/questions/samples/list-page", async request => pageResponse((await service.getQuestionsApi()).data, requestFilters(request)))
   add("POST", "knowledge/documents/sample-files/list-page", async request => pageResponse((await service.getSampleFilesApi()).data, requestFilters(request)))
   add("GET", "knowledge/taxonomy", () => service.getTaxonomyApi())
@@ -75,14 +78,16 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   // 列表直接由 SQL 过滤和分页，避免事务快照加载全部知识单元。
   app.post("/api/knowledge/units/list-page", async (request) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
-    const filters = await decodeUnitFilters(pool, requestFilters(request))
-    return { code: 0, data: await listUnitsPage(pool, user.role, filters), message: "操作成功" }
+    return withUserScope(user, async () => {
+      const filters = await decodeUnitFilters(pool, requestFilters(request))
+      return { code: 0, data: await listUnitsPage(pool, user.role, filters), message: "操作成功" }
+    })
   })
   add("POST", "knowledge/units/:id/detail", (request, role) => service.getKnowledgeUnitApi(params(request).id, role))
-  add("POST", "knowledge/units/add", async (request, role) => {
+  add("POST", "knowledge/units/add", async (request, role, client) => {
     const input = body(request)
     if (["title", "content", "src", "scope"].some(key => typeof input[key] !== "string")) throw new ApiError(400, "知识单元参数无效")
-    const type = await decodeUnitType(pool, input.type)
+    const type = await decodeUnitType(client, input.type)
     return service.createKnowledgeUnitApi({ ...input, type, role } as CreateUnitInput)
   })
   add("POST", "knowledge/units/:id/actions", (request, role) => service.runKnowledgeActionApi({ ...body(request), id: params(request).id, role } as UnitActionInput))
@@ -90,7 +95,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   // 文档目录在 PostgreSQL 内筛选分页，不通过业务快照加载全部文档和知识。
   app.post("/api/knowledge/documents/list-page", async (request) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
-    return { code: 0, data: await listDocumentsPage(pool, user.role, requestFilters(request)), message: "操作成功" }
+    return withUserScope(user, async () => ({ code: 0, data: await listDocumentsPage(pool, user.role, requestFilters(request)), message: "操作成功" }))
   })
   add("POST", "knowledge/documents/:id/detail", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
@@ -107,7 +112,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const allowedTypes: KnowledgeType[] = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例"]
     if (requestedTypes !== undefined && (!Array.isArray(requestedTypes) || requestedTypes.some(type => !allowedTypes.includes(type)))) throw new ApiError(400, "知识类型参数无效")
     const selectedTypes = requestedTypes as KnowledgeType[] | undefined
-    const doc = await withBusinessState(pool, () => callService(async () => service.getExtractableDocumentApi(id, user.role)), user.username)
+    const doc = await withUserScope(user, () => withBusinessState(pool, () => callService(async () => service.getExtractableDocumentApi(id, user.role)), user.username))
     let aiCandidates: Awaited<ReturnType<typeof extractCandidatesWithAi>> | undefined
     if (aiConfigured()) {
       const { rows } = await pool.query<{ filename: string, contents: Buffer }>("SELECT filename, contents FROM document_files WHERE document_id = $1", [id])
@@ -127,7 +132,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
         throw new ApiError(502, error instanceof Error ? error.message : "AI 提取失败")
       }
     }
-    return withBusinessState(pool, () => callService(async () => service.startExtractionApi(id, user.role, selectedTypes, aiCandidates)), user.username)
+    return withUserScope(user, () => withBusinessState(pool, () => callService(async () => service.startExtractionApi(id, user.role, selectedTypes, aiCandidates)), user.username))
   })
   add("POST", "knowledge/documents/:documentId/candidates/:candidateId", (request, role) => service.reviewCandidateApi({ ...body(request), documentId: params(request).documentId, candidateId: params(request).candidateId, role } as Parameters<typeof service.reviewCandidateApi>[0]))
   add("POST", "knowledge/documents/:id/complete", (request, role) => service.completeExtractionApi(params(request).id, role))
@@ -141,16 +146,24 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   add("POST", "knowledge/todos/expert-mention", (request, role) => service.handleExpertMentionApi({ ...body(request), role } as Parameters<typeof service.handleExpertMentionApi>[0]))
   add("POST", "knowledge/taxonomy/tags/:name/decision", (request, role) => service.resolveTagApi({ ...body(request), name: params(request).name, role } as Parameters<typeof service.resolveTagApi>[0]))
   add("POST", "knowledge/access-requests/:key/decision", (request, role) => service.handleAccessApi({ ...body(request), key: params(request).key, role } as Parameters<typeof service.handleAccessApi>[0]))
-  add("GET", "knowledge/operations", async (_request, role) => {
-    const { kpis, taxonomy } = (await service.getOperationsApi(role)).data
-    return { code: 0, data: { kpis, taxonomy }, message: "操作成功" }
+  add("GET", "knowledge/operations", async (_request, role, client) => {
+    const { rows } = await client.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM knowledge_rules")
+    const { kpis, taxonomy, home } = (await service.getOperationsApi(role, rows[0].count)).data
+    return { code: 0, data: { kpis, taxonomy, home }, message: "操作成功" }
   })
-  add("POST", "knowledge/operations/:list/list-page", async (request, role) => {
+  add("POST", "knowledge/operations/:list/list-page", async (request, role, client) => {
     const list = params(request).list
+    const filters = requestFilters(request)
+    if (list === "rules") {
+      const { page, pageSize, offset } = parsePage(filters)
+      const { rows: counts } = await client.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM knowledge_rules")
+      const { rows } = await client.query<{ data: KnowledgeRule }>("SELECT data FROM knowledge_rules ORDER BY id LIMIT $1 OFFSET $2", [pageSize, offset])
+      return { code: 0, data: { items: rows.map(row => row.data), total: counts[0].count, page, pageSize, hasMore: offset + pageSize < counts[0].count }, message: "操作成功" }
+    }
+    if (list === "reminders") return pageResponse((await service.getOperationsApi(role)).data.reminders, filters)
     if (!["rank", "tasks", "extensions", "taxonomyVersions", "typeRequests"].includes(list)) throw new ApiError(404, "运营列表不存在")
     const data = (await service.getOperationsApi(role)).data
     const ownLib = scopedUser()?.provinceName || ({ fj: "福建", qz: "福建", md: "蒙东", cf: "蒙东", hq: "通用库", ex: "" } as Record<string, string>)[role] || ""
-    const filters = requestFilters(request)
     const items: unknown[] = list === "extensions"
       ? data.extensions.filter(item => (role === "hq" || role === "ex" || item.prov === ownLib)
           && (!filters.status || item.st === filters.status)
@@ -176,26 +189,26 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     }
     if (!file) throw new ApiError(400, "请选择要上传的文件")
     if (!/\.(pdf|docx|xls|xlsx)$/i.test(file.name)) throw new ApiError(400, "只支持 PDF、DOCX 和 Excel 文件")
-    return withBusinessState(pool, async (client: PoolClient) => {
+    return withUserScope(user, () => withBusinessState(pool, async (client: PoolClient) => {
       const result = await callService(() => service.uploadDocumentApi({
         role: user.role, name: file.name, size: `${(file.contents.length / 1024 / 1024).toFixed(1)} MB`,
         type: fields.type, scene: fields.scene, tags
       }))
       await client.query("INSERT INTO document_files (document_id, filename, media_type, contents) VALUES ($1, $2, $3, $4)", [result.data.id, file.name, file.mediaType, file.contents])
       return result
-    }, user.username)
+    }, user.username))
   })
 
   app.post("/api/knowledge/documents/:id/file/download", async (request, reply) => {
     const user = await authenticatedUser(pool, request.headers.authorization)
     const id = params(request).id
-    const file = await withBusinessState(pool, async (client) => {
+    const file = await withUserScope(user, () => withBusinessState(pool, async (client) => {
       const documents = await service.getDocumentsApi({ role: user.role })
       if (!documents.data.some(doc => doc.id === id && !doc.locked)) throw new ApiError(403, "无权下载该文档")
       const { rows } = await client.query<{ filename: string, contents: Buffer }>("SELECT filename, contents FROM document_files WHERE document_id = $1", [id])
       if (!rows[0]) throw new ApiError(404, "文件不存在")
       return rows[0]
-    })
+    }, user.username))
     reply.header("Content-Type", "application/octet-stream")
     reply.header("X-Content-Type-Options", "nosniff")
     reply.header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`)

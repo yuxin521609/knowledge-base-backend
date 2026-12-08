@@ -223,10 +223,21 @@ export function viewUnit(unit: KnowledgeUnit, role: RoleCode, state: AccessState
   }
 }
 
-export function getOverviewApi(role: RoleCode) {
+export function getOverviewApi(role: RoleCode, provinceNames: string[] = []) {
   const own = roleInfo[role]
+  const names = new Set(["通用库", ...provinceNames, ...db().units.map(item => item.lib), ...db().documents.map(item => item.lib)])
+  names.delete("")
+  const libraries: LibrarySummary[] = [...names].map(name => {
+    const mine = name === own.lib
+    const units = db().units.filter(item => item.lib === name && visible(item, role))
+    const permission = role === "hq" ? mine ? "维护" : "运营查看"
+      : role === "ex" ? "认证范围内可见" : name === "通用库" ? "只读调用"
+      : mine ? own.city ? "本市上传 · 全省可读" : "维护" : "目录可见 · 内容需授权"
+    return { name, description: name === "通用库" ? "总部建设 · 全网共用" : "省级库", mine, permission,
+      documents: db().documents.filter(item => item.lib === name).length, units: units.length, verified: units.filter(item => item.lv === 3).length }
+  })
   return result({
-    libraries: seed.libraries as LibrarySummary[],
+    libraries,
     unitCount: db().units.length,
     documentCount: db().documents.length,
     todoCount: makeTodos(role).filter(item => item.actions.length).length,
@@ -255,9 +266,9 @@ export function manageTaxonomyApi(input: TaxonomyActionInput) {
   const own = roleInfo[input.role]
   const data = db()
   const name = input.name.trim()
+  if (!["add-unified", "rename-unified", "merge-unified", "add-extension", "request-type", "approve-type", "reject-type", "request-unified", "confirm-extension", "include-unified", "keep-provincial"].includes(input.action)) throw new BusinessError("操作无效")
   if (!name) throw new BusinessError("请填写名称")
   const unified = data.taxonomy[input.group || ""]
-  const extension = data.extensions.find(item => item.t === name)
   if (["add-unified", "rename-unified", "merge-unified", "include-unified", "keep-provincial", "approve-type", "reject-type"].includes(input.action) && input.role !== "hq") throw new BusinessError("仅总部可维护统一体系")
   if (["add-unified", "rename-unified", "merge-unified"].includes(input.action) && !unified) throw new BusinessError("请选择统一分类")
   if (input.action === "add-unified") {
@@ -276,7 +287,8 @@ export function manageTaxonomyApi(input: TaxonomyActionInput) {
       delete data.typeTemplates[name]
     }
   } else if (input.action === "add-extension") {
-    if (input.role === "hq" || input.role === "ex") throw new BusinessError("请选择省市身份")
+    if (input.role === "hq" || input.role === "ex" || !own.lib) throw new BusinessError("仅省市用户可添加扩展标签")
+    if (![...data.taxonomy["场景"], ...data.taxonomy["九大类因素"]].includes(input.group || "")) throw new BusinessError("请选择有效的场景或因素分类")
     if (data.extensions.some(item => item.t === name && item.prov === own.lib)) throw new BusinessError("该标签已存在")
     data.extensions.push({ t: name, parent: input.group || "气象气候", unit: own.city || own.lib, prov: own.lib, n: 0, st: own.city ? "待省确认" : "本省可用" })
   } else if (input.action === "request-type") {
@@ -292,7 +304,13 @@ export function manageTaxonomyApi(input: TaxonomyActionInput) {
       data.typeTemplates[name] = input.templates?.length ? input.templates.slice() : ["研判案例", "事实结论"]
     }
   } else {
-    if (!extension) throw new BusinessError("标签不存在")
+    if (["request-unified", "confirm-extension"].includes(input.action) && (input.role === "hq" || input.role === "ex" || own.city || !own.lib)) throw new BusinessError("仅省级用户可处理本省标签")
+    const province = input.role === "hq" ? input.province?.trim() : own.lib
+    if (input.role !== "hq" && input.province?.trim() && input.province.trim() !== own.lib) throw new BusinessError("无权处理其他省份标签")
+    const matches = data.extensions.filter(item => item.t === name && (!province || item.prov === province))
+    if (!matches.length) throw new BusinessError("本省标签不存在或无权处理")
+    if (matches.length > 1) throw new BusinessError("同名标签存在于多个省份，请指定省份")
+    const extension = matches[0]
     if (input.action === "request-unified" && (own.city || extension.prov !== own.lib || extension.st !== "本省可用")) throw new BusinessError("仅本省可用标签可申请")
     if (input.action === "confirm-extension" && (own.city || extension.prov !== own.lib || extension.st !== "待省确认")) throw new BusinessError("仅省级可确认")
     if (input.action === "include-unified" && extension.st !== "申请纳入统一" && !(extension.st === "本省可用" && extension.n >= 20)) throw new BusinessError("标签未达到纳入条件")
@@ -360,7 +378,7 @@ export function createKnowledgeUnitApi(input: { role: RoleCode, type: KnowledgeT
 export function runKnowledgeActionApi(input: { id: string, role: RoleCode, action: UnitAction, reason?: string, shareScope?: string, experts?: string[] }) {
   // 统一处理知识流转、等级变化、授权申请和审计日志。
   const unit = requireUnit(input.id)
-  if (!actionsFor(unit, input.role).includes(input.action)) throw new BusinessError("当前角色或状态不允许此操作")
+  if (!visible(unit, input.role) || !actionsFor(unit, input.role).includes(input.action)) throw new BusinessError("当前角色或状态不允许此操作")
   const own = roleInfo[input.role]
   if (["reject-city", "reject-share", "certify", "reject-expert", "return-expert", "verify"].includes(input.action) && !input.reason?.trim()) throw new BusinessError("请填写处理意见或验证结果")
   const label: Record<UnitAction, string> = {
@@ -535,6 +553,8 @@ export function reviewCandidateApi(input: { documentId: string, candidateId: str
   // 校核只修改候选状态；正式知识单元在完成抽取时统一创建。
   const doc = requireDocument(input.documentId)
   if (!canManageDocument(doc, input.role)) throw new BusinessError("无权校核该文档")
+  if (doc.status !== "待逐条校核") throw new BusinessError("文档当前不在校核阶段")
+  if (!["confirm", "discard", "undo"].includes(input.action)) throw new BusinessError("操作无效")
   const candidate = doc.candidates.find(item => item.id === input.candidateId)
   if (!candidate || (input.action === "undo" ? candidate.status === "pending" : candidate.status !== "pending")) throw new BusinessError("候选知识当前状态不可处理")
   if (input.action === "undo") {
@@ -544,6 +564,7 @@ export function reviewCandidateApi(input: { documentId: string, candidateId: str
     return result(structuredClone(doc))
   }
   if (input.action === "discard" && !input.reason?.trim()) throw new BusinessError("丢弃候选知识时请填写原因")
+  if (input.action === "confirm" && !(input.content ?? candidate.content).trim()) throw new BusinessError("候选知识正文不能为空")
   if (input.action === "confirm" && input.content !== undefined) candidate.content = input.content
   candidate.status = input.action === "confirm" ? "confirmed" : "discarded"
   if (input.action === "discard") candidate.discardReason = input.reason!.trim()
@@ -607,9 +628,10 @@ export function askQuestionApi(question: string, role: RoleCode) {
 export function runQaActionApi(input: { role: RoleCode, question: string, action: "adopt" | "revise" | "confirm" | "good" | "bad" | "evaluate" | "delegate", unitId?: string, content?: string, referenceIds?: string[], assignee?: RoleCode, assignees?: RoleCode[], assigneeNames?: string[], recipients?: { name: string, role: RoleCode }[] }) {
   // 问答动作会更新知识版本、调用量、评测集或生成补充待办。
   const own = roleInfo[input.role]
+  if (!["adopt", "revise", "confirm", "good", "bad", "evaluate", "delegate"].includes(input.action)) throw new BusinessError("操作无效")
   if (input.action === "adopt" || input.action === "revise") {
     const unit = requireUnit(input.unitId || "")
-    if (unit.type !== "问答对" || locked(unit, input.role)) throw new BusinessError("不能采用该问答")
+    if (unit.type !== "问答对" || !visible(unit, input.role) || locked(unit, input.role)) throw new BusinessError("不能采用该问答")
     if (input.action === "revise") {
       if (!input.content?.trim()) throw new BusinessError("请填写修改后的回答")
       unit.versions ||= []
@@ -620,19 +642,22 @@ export function runQaActionApi(input: { role: RoleCode, question: string, action
     unit.cites += 1
     unit.log.push([today(), actorName(input.role), input.action === "adopt" ? "采用问答" : "修订并采用", `问题：${input.question}`])
   } else if (input.action === "confirm") {
+    if (input.role === "ex") throw new BusinessError("专家贡献需总部授权")
     if (!input.content?.trim()) throw new BusinessError("请填写确认后的回答")
     const unit: KnowledgeUnit = {
       id: `N${randomUUID()}`, type: "问答对", title: input.question, content: input.content.trim(),
       src: `智能问答 · ${actorName(input.role)}`, scope: own.city || own.lib || "全网", until: "2028-12",
-      by: actorName(input.role), lib: own.lib || "通用库", city: own.city, lv: 1,
+      by: actorName(input.role), lib: own.lib || "通用库", city: own.city, provinceCode: scopedUser()?.provinceCode, cityCode: scopedUser()?.cityCode, lv: 1,
       stage: own.city ? "c0" : own.lib === "通用库" ? "g" : "p", cites: 0, hit: "—",
       how: "流程沉淀", use: "智能问答 · 评测集", log: [[today(), actorName(input.role), "问答确认入库", ""]]
     }
     db().units.unshift(unit)
     db().evaluationCount += 1
   } else if (input.action === "good" || input.action === "bad") {
+    const refs = input.action === "good" ? [...new Set(input.referenceIds || (input.unitId ? [input.unitId] : []))].map(requireUnit) : []
+    if (refs.some(unit => !visible(unit, input.role) || locked(unit, input.role))) throw new BusinessError("无权引用该知识")
     db().feedback.push({ question: input.question, helpful: input.action === "good", at: today() })
-    if (input.action === "good") (input.referenceIds || (input.unitId ? [input.unitId] : [])).forEach(id => { requireUnit(id).cites += 1 })
+    refs.forEach(unit => { unit.cites += 1 })
   } else if (input.action === "evaluate") {
     if (!db().evaluated.includes(input.question)) {
       db().evaluated.push(input.question)
@@ -681,13 +706,13 @@ function makeTodos(role: RoleCode): TodoItem[] {
     actions: item.content ? ["confirm-supplement"] : ["complete-supplement"], status: item.content ? "待提问人确认" : "待补充", owner: item.fromName || roleInfo[item.from].name, content: item.content, note: item.note
   }))
   const tagTasks: TodoItem[] = own.city || role === "hq" || role === "ex" ? [] : db().extensions.filter(item => item.prov === own.lib && item.st === "待省确认").map(item => ({
-    id: `tag-${item.t}`, title: `${item.unit}市新建标签「${item.t}」（挂在 ${item.parent}）`, category: "标签", sourceId: item.t,
-    actions: ["confirm-tag", "merge-tag"], status: "待省确认", owner: item.unit
+    id: `tag-${item.prov}:${item.t}`, title: `${item.unit}市新建标签「${item.t}」（挂在 ${item.parent}）`, category: "标签", sourceId: item.t,
+    actions: ["confirm-tag", "merge-tag"], status: "待省确认", owner: item.unit, province: item.prov
   }))
   const headquartersTasks: TodoItem[] = role === "hq" ? [
     ...db().extensions.filter(item => item.st === "申请纳入统一").map(item => ({
-      id: `unified-${item.t}`, title: `${item.unit}申请将「${item.t}」纳入统一体系（挂在 ${item.parent}）`, category: "标签",
-      sourceId: item.t, actions: ["approve-tag", "keep-tag"] as ("approve-tag" | "keep-tag")[], status: "待审核", owner: item.unit,
+      id: `unified-${item.prov}:${item.t}`, title: `${item.unit}申请将「${item.t}」纳入统一体系（挂在 ${item.parent}）`, category: "标签",
+      sourceId: item.t, actions: ["approve-tag", "keep-tag"] as ("approve-tag" | "keep-tag")[], status: "待审核", owner: item.unit, province: item.prov,
       content: `已使用 ${item.n} 次；另有省份使用相近标签。`
     })),
     ...db().typeRequests.filter(item => !item.status).map(item => ({
@@ -721,13 +746,22 @@ export function handleExpertMentionApi(input: { role: RoleCode, reply?: string, 
 
 export function resolveTagApi(input: { role: RoleCode, name: string, action: "confirm" | "merge", target?: string }) {
   const own = roleInfo[input.role]
+  if (!["confirm", "merge"].includes(input.action)) throw new BusinessError("操作无效")
+  if (input.role === "hq" || input.role === "ex" || own.city || !own.lib) throw new BusinessError("仅省级用户可处理本省标签")
   const tag = db().extensions.find(item => item.t === input.name && item.prov === own.lib && item.st === "待省确认")
   if (!tag || own.city) throw new BusinessError("无权处理该标签")
   if (input.action === "merge") {
-    const target = db().extensions.find(item => item.t === input.target && item.prov === own.lib && item.st === "本省可用")
+    const target = db().extensions.find(item => item.t === input.target?.trim() && item.prov === own.lib && item.st === "本省可用")
     if (!target) throw new BusinessError("请选择已有的本省标签")
     tag.st = "已合并"
+    tag.mergedInto = target.t
     target.n += tag.n
+    db().documents.filter(doc => sameProvince(doc, input.role) && doc.tags.includes(input.name)).forEach(doc => {
+      doc.tags = [...new Set(doc.tags.map(value => value === input.name ? target.t : value))]
+    })
+    db().units.filter(unit => sameProvince(unit, input.role)).forEach(unit => {
+      unit.scope = unit.scope.split(/(?<=[、·，,；;])|(?=[、·，,；;])/).map(part => part.trim() === input.name ? part.replace(input.name, target.t) : part).join("")
+    })
   } else tag.st = "本省可用"
   save()
   return result(tag.st)
@@ -765,8 +799,28 @@ export function handleAccessApi(input: { role: RoleCode, key: string, granted: b
   return result(request.status)
 }
 
-export function getOperationsApi(role: RoleCode) {
+function averageHit(units: KnowledgeUnit[]) {
+  const values = units.map(unit => Number(unit.hit.match(/(\d+(?:\.\d+)?)\s*[%％]/)?.[1] ?? NaN)).filter(value => Number.isFinite(value) && value >= 0 && value <= 100)
+  return values.length ? `${Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)}%` : "—"
+}
+
+export function getOperationsApi(role: RoleCode, ruleCount = 0) {
   const units = db().units
+  const own = roleInfo[role]
+  const visibleUnits = units.filter(unit => visible(unit, role))
+  const verified = units.filter(unit => unit.lv === 3)
+  const groups = new Map<string, KnowledgeUnit[]>()
+  visibleUnits.forEach(unit => groups.set(unit.by, [...(groups.get(unit.by) || []), unit]))
+  const rank = [...groups].map(([name, items]) => ({ name: name || "未署名", unit: items[0].lib,
+    count: items.length, cites: items.reduce((sum, item) => sum + item.cites, 0), hit: averageHit(items) }))
+    .sort((a, b) => b.cites * (parseFloat(b.hit) || 0) - a.cites * (parseFloat(a.hit) || 0) || a.name.localeCompare(b.name))
+  const reminders: OperationsData["reminders"] = makeTodos(role).filter(item => item.actions.length).map(item => ({
+    id: item.id, title: item.title, action: "todos", label: role === "ex" ? "去处理" : "去审核", sourceId: item.sourceId
+  }))
+  const shared = visibleUnits.find(unit => actionsFor(unit, role).includes("request-share"))
+  if (shared) reminders.push({ id: `share-${shared.id}`, title: `「${shared.title}」已后验验证（${shared.hit}），可申请全网共享`, action: "share", label: "去申请", sourceId: shared.id })
+  if (own.city) units.filter(unit => sameCity(unit, role) && unit.stage === "c1").forEach(unit => reminders.push({ id: `submitted-${unit.id}`, title: `「${unit.title}」省级审核中`, action: "unit", label: "查看", sourceId: unit.id }))
+  if (role === "hq" && Object.keys(db().operationResults).length < 4) reminders.push({ id: "governance", title: "本月运营任务待处理", action: "contribution", label: "去处理", sourceId: "" })
   const tasks = [
     { id: "dup", title: "疑似重复 3 组（同一气温弹性在 3 个省重复录入）", action: "合并", done: "✓ 已合并，保留最高等级版本" },
     { id: "exp", title: "12 条知识将于 30 天内过期", action: "通知贡献人", done: "✓ 已通知 9 位贡献人" },
@@ -774,20 +828,18 @@ export function getOperationsApi(role: RoleCode) {
     { id: "rep", title: "生成 10 月运营月报（贡献、调用、命中率）", action: "生成", done: "✓ 月报已生成" }
   ]
   const data: OperationsData = {
+    home: {
+      title: role === "hq" ? "总部 · 知识运营视角" : role === "ex" ? `柔性专家 · ${actorName(role)}` : own.city ? `${own.city}市公司 · ${own.lib}省级库房（地市）` : `${own.lib}省公司 · 我的库房`,
+      documentCount: db().documents.length, unitCount: visibleUnits.length, ruleCount
+    },
+    reminders,
     kpis: [
-      { label: "知识单元（全平台）", value: "14,294", note: `本月新增 612 · 原型样例 ${units.length} 条` },
-      { label: "问答评测集", value: `${db().evaluationCount} 题`, note: "通过率 84% · 目标常见问题全覆盖" },
-      { label: "后验验证占比", value: "24%", note: `原型样例 ${units.filter(unit => unit.lv === 3).length}/${units.length}` },
-      { label: "研判后验命中率", value: "82%", note: "较上季 +5 个百分点" }
+      { label: "知识单元（全平台）", value: String(units.length), note: "已保存的知识单元总数" },
+      { label: "问答评测集", value: `${db().evaluationCount} 题`, note: "已加入评测集的问题" },
+      { label: "后验验证占比", value: units.length ? `${Math.round(verified.length * 100 / units.length)}%` : "0%", note: `已验证 ${verified.length} / 总数 ${units.length}` },
+      { label: "研判后验命中率", value: averageHit(verified), note: "已填写百分比验证结果的平均值" }
     ],
-    rank: [
-      { name: "福建 林工", unit: "福建", count: 86, cites: 412, hit: "89%" },
-      { name: "总部 需求分析组", unit: "总部", count: 203, cites: 1880, hit: "86%" },
-      { name: "江苏 吴工", unit: "江苏", count: 64, cites: 330, hit: "84%" },
-      { name: "泉州 郑工", unit: "泉州（福建）", count: 23, cites: 61, hit: "85%" },
-      { name: "蒙东 赵工", unit: "蒙东", count: 41, cites: 156, hit: "88%" },
-      { name: "王教授（专家）", unit: "柔性专家", count: "认证 46", cites: 270, hit: "87%" }
-    ],
+    rank,
     tasks: tasks.map(task => ({ ...task, done: db().operationResults[task.id] || (role === "hq" ? "" : "总部运营组负责") })),
     taxonomy: structuredClone(db().taxonomy),
     extensions: structuredClone(db().extensions),

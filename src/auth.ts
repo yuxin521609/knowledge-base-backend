@@ -79,6 +79,5 @@ export async function authenticatedUser(pool: Pool, authorization?: string): Pro
     [tokenHash(token)]
   )
   if (!rows[0]) throw new ApiError(401, "登录已过期")
-  userScope.enterWith(rows[0])
   return rows[0]
 }

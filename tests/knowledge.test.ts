@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Pool } from "pg"
+import type { Pool, PoolClient } from "pg"
 import { withUserScope, type User } from "../src/auth.js"
 import * as XLSX from "xlsx"
 import { buildApp } from "../src/app.js"
@@ -49,6 +49,189 @@ test("Excel 原文可解析，并将其送入 AI 接口生成候选", async () =
 })
 import { paginate, parsePage } from "../src/knowledge/pagination.js"
 import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getExtractableDocumentApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, startExtractionApi, syncPublishedDocumentsApi, uploadDocumentApi, withRequestState } from "../src/knowledge/service.js"
+import { completeExtractionApi, getOperationsApi, getOverviewApi, manageTaxonomyApi, resolveTagApi, reviewCandidateApi, runQaActionApi } from "../src/knowledge/service.js"
+
+test("问答入库保存省市归属，不能绕过可见性和引用权限", async () => {
+  const state = initialState()
+  const city: User = { id: "audit", username: "audit-city", role: "city", organizationCode: "FJ-QZ", organizationName: "泉州", provinceCode: "FJ", provinceName: "福建", cityCode: "FJ-QZ", cityName: "泉州" }
+  await withUserScope(city, () => withRequestState(state, async () => {
+    await runQaActionApi({ role: "city", question: "地域测试", action: "confirm", content: "测试回答" })
+    assert.equal(state.units[0].provinceCode, "FJ")
+    assert.equal(state.units[0].cityCode, "FJ-QZ")
+    assert.equal((await getKnowledgeUnitApi(state.units[0].id, "city")).data.locked, false)
+  }))
+  await withRequestState(state, async () => {
+    assert.throws(() => runQaActionApi({ role: "ex", question: "测试", action: "confirm", content: "回答" }), /专家贡献/)
+    assert.throws(() => runQaActionApi({ role: "fj", question: "测试", action: "adopt", unitId: state.units[0].id }), /不能采用/)
+    assert.throws(() => runKnowledgeActionApi({ role: "md", id: state.units[0].id, action: "request-access" }), /不允许/)
+    const other = state.units.find(unit => unit.lib === "蒙东" && unit.stage === "p")!
+    const cites = other.cites
+    assert.throws(() => runQaActionApi({ role: "fj", question: "测试", action: "good", referenceIds: [other.id] }), /无权引用/)
+    assert.equal(other.cites, cites)
+    assert.throws(() => runQaActionApi({ role: "fj", question: "测试", action: "invalid" as "good" }), /操作无效/)
+  })
+})
+
+test("候选知识拒绝未知动作、空正文和入库后的撤销", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    const doc = (await startExtractionApi("D2", "fj")).data
+    const candidate = doc.candidates[0]
+    assert.throws(() => reviewCandidateApi({ documentId: doc.id, candidateId: candidate.id, role: "fj", action: "invalid" as "confirm" }), /操作无效/)
+    assert.throws(() => reviewCandidateApi({ documentId: doc.id, candidateId: candidate.id, role: "fj", action: "confirm", content: " " }), /正文/)
+    await reviewCandidateApi({ documentId: doc.id, candidateId: candidate.id, role: "fj", action: "confirm" })
+    await completeExtractionApi(doc.id, "fj")
+    assert.throws(() => reviewCandidateApi({ documentId: doc.id, candidateId: candidate.id, role: "fj", action: "undo" }), /不在校核阶段/)
+    assert.throws(() => completeExtractionApi(doc.id, "fj"), /不在校核阶段/)
+  })
+})
+
+test("运营和新增知识复用事务连接，单连接池不会嵌套取连接", async () => {
+  const state = initialState()
+  const doc = state.documents[0]
+  doc.lib = "广东"
+  doc.provinceCode = "GD"
+  doc.status = "待逐条校核"
+  doc.candidates = [{ id: "audit-candidate", type: "事实结论", title: "正文校验", content: "正文", src: "测试", conf: "90%", need: "", status: "pending" }]
+  let transaction = false
+  const writtenUnits: typeof state.units = []
+  const client = { release() {}, query: async (sql: string, values: unknown[] = []) => {
+    if (sql.startsWith("INSERT INTO knowledge_units")) writtenUnits.push(...JSON.parse(String(values[0])))
+    if (sql === "BEGIN") transaction = true
+    if (sql === "COMMIT" || sql === "ROLLBACK") transaction = false
+    if (sql.includes("SELECT payload")) return { rows: [{ payload: structuredClone(state) }] }
+    if (sql.includes("SELECT data FROM knowledge_units")) return { rows: structuredClone(state.units).map(data => ({ data })) }
+    if (sql.includes("COUNT(*)::int")) return { rows: [{ count: 1 }] }
+    if (sql.includes("FROM knowledge_rules")) return { rows: [{ data: { id: "rule-test" } }] }
+    if (sql.includes("FROM organizations")) return { rows: [{ name: "福建" }] }
+    if (sql.includes("FROM knowledge_enum_options")) return { rows: [{ stored_value: "研判案例" }] }
+    return { rows: [] }
+  } } as unknown as PoolClient
+  const pool = { connect: async () => client, query: async (sql: string) => {
+    assert.equal(transaction, false, "事务中不能从连接池再申请连接")
+    assert.match(sql, /FROM sessions/)
+    await Promise.resolve()
+    return { rows: [{ id: "audit", username: "audit", role: "province", organizationCode: "GD", organizationName: "广东", provinceCode: "GD", provinceName: "广东" }] }
+  } } as unknown as Pool
+  const app = buildApp(pool)
+  try {
+    const headers = { authorization: "Bearer test-token" }
+    for (const [method, path, payload] of [
+      ["GET", "operations", undefined],
+      ["POST", "operations/rules/list-page", { page: 1 }],
+      ["POST", "libraries/list-page", { page: 1 }],
+      ["POST", "units/add", { type: "case", title: "单连接", content: "测试", src: "测试", scope: "本省" }],
+      ["POST", "qa/actions", { action: "confirm", question: "HTTP地域", content: "测试回答" }]
+    ] as const) {
+      const response = await app.inject({ method, url: `/api/knowledge/${path}`, headers, payload })
+      assert.equal(response.statusCode, 200, response.body)
+    }
+    assert(writtenUnits.some(unit => unit.title === "单连接" && unit.lib === "广东" && unit.provinceCode === "GD"))
+    assert(writtenUnits.some(unit => unit.title === "HTTP地域" && unit.lib === "广东" && unit.provinceCode === "GD"))
+    const invalid = await app.inject({ method: "POST", url: `/api/knowledge/documents/${doc.id}/candidates/audit-candidate`, headers, payload: { action: "confirm", content: " " } })
+    assert.equal(invalid.statusCode, 400)
+    assert.equal(invalid.json().message, "候选知识正文不能为空")
+  } finally { await app.close() }
+})
+
+test("运营统计和贡献排行使用真实知识，空数据不产生虚假命中率", async () => {
+  const state = initialState()
+  const unit = { ...state.units[0], lib: "福建", city: undefined, stage: "p" as const, by: "测试贡献人", lv: 3 as const, hit: "91%", cites: 7 }
+  state.units = [unit, { ...unit, id: "rank-2", lv: 1, hit: "—", cites: 2 }]
+  await withRequestState(state, async () => {
+    const ops = (await getOperationsApi("fj", 26)).data
+    assert.equal(ops.home.ruleCount, 26)
+    assert.equal(ops.home.unitCount, 2)
+    assert.equal(ops.kpis[0].value, "2")
+    assert.equal(ops.kpis[2].value, "50%")
+    assert.equal(ops.kpis[3].value, "91%")
+    assert.deepEqual(ops.rank, [{ name: "测试贡献人", unit: "福建", count: 2, cites: 9, hit: "91%" }])
+    state.units = []
+    const empty = (await getOperationsApi("fj", 26)).data
+    assert.equal(empty.kpis[2].value, "0%")
+    assert.equal(empty.kpis[3].value, "—")
+    assert.deepEqual(empty.rank, [])
+  })
+})
+
+test("库房按数据统计数量并返回角色权限和新增省份", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    const libraries = (await getOverviewApi("fj", ["福建", "蒙东", "广东"])).data.libraries
+    const own = libraries.find(item => item.name === "福建")!
+    assert.equal(own.documents, state.documents.filter(item => item.lib === "福建").length)
+    assert.equal(own.mine, true)
+    assert.equal(own.permission, "维护")
+    assert.equal(libraries.find(item => item.name === "广东")?.units, 0)
+    assert.equal(libraries.find(item => item.name === "通用库")?.permission, "只读调用")
+    assert.equal((await getOverviewApi("qz")).data.libraries.find(item => item.name === "福建")?.permission, "本市上传 · 全省可读")
+  })
+})
+
+test("运营提醒按角色连接省级待办、共享申请和总部任务", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    const province = (await getOperationsApi("fj", 26)).data.reminders
+    assert(province.some(item => item.action === "todos" && item.sourceId === "鞋服出口"))
+    assert(province.some(item => item.action === "share"))
+    const hq = (await getOperationsApi("hq", 26)).data
+    assert(hq.reminders.some(item => item.action === "contribution"))
+    assert.equal((await getOperationsApi("qz", 26)).data.home.title, "泉州市公司 · 福建省级库房（地市）")
+  })
+})
+
+test("扩展标签从地市到总部审批，同名标签按省隔离", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    await manageTaxonomyApi({ role: "md", action: "add-extension", name: "同名联调", group: "气象气候" })
+    await manageTaxonomyApi({ role: "qz", action: "add-extension", name: " 同名联调 ", group: "气象气候" })
+    await manageTaxonomyApi({ role: "fj", action: "confirm-extension", name: "同名联调" })
+    await manageTaxonomyApi({ role: "fj", action: "request-unified", name: "同名联调" })
+    const todo = (await getTodosApi("hq")).data.find(item => item.sourceId === "同名联调")!
+    assert.equal(todo.province, "福建")
+    assert.throws(() => manageTaxonomyApi({ role: "hq", action: "include-unified", name: "同名联调" }), /指定省份/)
+    await manageTaxonomyApi({ role: "hq", action: "include-unified", name: "同名联调", province: "福建" })
+    assert.equal(state.extensions.find(item => item.t === "同名联调" && item.prov === "蒙东")?.st, "本省可用")
+    assert.equal(state.extensions.find(item => item.t === "同名联调" && item.prov === "福建")?.st, "已纳入统一")
+    assert(state.taxonomy["场景"].includes("同名联调"))
+    await manageTaxonomyApi({ role: "md", action: "request-unified", name: "同名联调" })
+    await manageTaxonomyApi({ role: "hq", action: "keep-provincial", name: "同名联调", province: "蒙东" })
+    assert.equal(state.extensions.find(item => item.t === "同名联调" && item.prov === "蒙东")?.st, "本省可用")
+  })
+})
+
+test("扩展标签拒绝无效分类、空名称、重复和越权动作", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    assert.throws(() => manageTaxonomyApi({ role: "fj", action: "add-extension", name: " ", group: "气象气候" }), /填写名称/)
+    assert.throws(() => manageTaxonomyApi({ role: "fj", action: "add-extension", name: "测试", group: "不存在" }), /有效的场景/)
+    assert.throws(() => manageTaxonomyApi({ role: "fj", action: "add-extension", name: "台风过境", group: "气象气候" }), /已存在/)
+    assert.throws(() => manageTaxonomyApi({ role: "md", action: "confirm-extension", name: "鞋服出口", province: "福建" }), /无权/)
+    assert.throws(() => manageTaxonomyApi({ role: "qz", action: "confirm-extension", name: "鞋服出口" }), /仅省级/)
+    assert.throws(() => manageTaxonomyApi({ role: "ex", action: "confirm-extension", name: "鞋服出口" }), /仅省级/)
+    const before = structuredClone(state.extensions)
+    assert.throws(() => resolveTagApi({ role: "fj", name: "鞋服出口", action: "unknown" as "confirm" }), /操作无效/)
+    assert.deepEqual(state.extensions, before)
+  })
+})
+
+test("标签合并记录目标并转移本省引用，不改同名子串和其他省份", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    const local = state.documents.find(item => item.lib === "福建")!
+    const other = state.documents.find(item => item.lib === "蒙东")!
+    local.tags = ["鞋服出口", "台风过境"]
+    other.tags = ["鞋服出口"]
+    const unit = state.units.find(item => item.lib === "福建")!
+    unit.scope = "福建 · 鞋服出口、鞋服出口案例"
+    await resolveTagApi({ role: "fj", name: "鞋服出口", action: "merge", target: " 台风过境 " })
+    assert.equal(state.extensions.find(item => item.t === "鞋服出口")?.mergedInto, "台风过境")
+    assert.equal(state.extensions.find(item => item.t === "台风过境")?.n, 29)
+    assert.deepEqual(local.tags, ["台风过境"])
+    assert.deepEqual(other.tags, ["鞋服出口"])
+    assert.equal(unit.scope, "福建 · 台风过境、鞋服出口案例")
+  })
+})
 
 test("文档抽取只允许所属库，AI 候选待人工确认", async () => {
   const state = initialState()

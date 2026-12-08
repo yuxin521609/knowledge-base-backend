@@ -181,17 +181,20 @@ export interface TodoItem {
   actions: UnitAction[] | ("grant-access" | "deny-access" | "grant-document-access" | "deny-document-access" | "complete-supplement" | "confirm-supplement" | "confirm-tag" | "merge-tag" | "submit-reply" | "transfer-expert" | "approve-tag" | "keep-tag" | "approve-type" | "reject-type")[]
   status: string
   owner: string
+  province?: string
   content?: string
   note?: string
   checks?: string[]
 }
 
 export interface OperationsData {
+  home: { title: string, documentCount: number, unitCount: number, ruleCount: number }
+  reminders: { id: string, title: string, action: "todos" | "share" | "unit" | "contribution", label: string, sourceId: string }[]
   kpis: { label: string, value: string, note: string }[]
   rank: { name: string, unit: string, count: string | number, cites: number, hit: string }[]
   tasks: { id: string, title: string, action: string, done: string }[]
   taxonomy: Record<string, string[]>
-  extensions: { t: string, parent: string, unit: string, prov: string, n: number, st: string }[]
+  extensions: { t: string, parent: string, unit: string, prov: string, n: number, st: string, mergedInto?: string }[]
   taxonomyVersions?: string[]
   typeRequests?: { name: string, unit: string, status: string }[]
 }
@@ -201,6 +204,7 @@ export interface TaxonomyActionInput {
   action: "add-unified" | "rename-unified" | "merge-unified" | "add-extension" | "request-type" | "request-unified" | "confirm-extension" | "include-unified" | "keep-provincial" | "approve-type" | "reject-type"
   group?: string
   name: string
+  province?: string
   target?: string
   description?: string
   templates?: KnowledgeType[]
@@ -212,6 +216,22 @@ export interface LibrarySummary {
   documents: number
   units: number
   verified: number
+  mine?: boolean
+  permission?: string
+}
+
+export interface KnowledgeRule {
+  id: string
+  name: string
+  category: string
+  object: string
+  description: string
+  expression: string
+  scope: string
+  version: string
+  status: string
+  source: string
+  parameters: string[][]
 }
 
 export interface Factor {

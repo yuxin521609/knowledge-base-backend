@@ -1,4 +1,4 @@
-import type { Pool } from "pg"
+import type { Pool, PoolClient } from "pg"
 import { ApiError } from "../auth.js"
 
 type Category = "unit_type" | "library_scope" | "quality_level" | "unit_source" | "unit_stage"
@@ -30,7 +30,7 @@ export async function decodeUnitFilters(pool: Pool, filters: Record<string, stri
   return decoded
 }
 
-export async function decodeUnitType(pool: Pool, code: unknown) {
+export async function decodeUnitType(pool: Pool | PoolClient, code: unknown) {
   const { rows } = await pool.query<Pick<EnumRow, "stored_value">>("SELECT stored_value FROM knowledge_enum_options WHERE category = 'unit_type' AND code = $1 AND code <> 'all'", [code])
   if (!rows[0]) throw new ApiError(400, "知识类型枚举值无效")
   return rows[0].stored_value
