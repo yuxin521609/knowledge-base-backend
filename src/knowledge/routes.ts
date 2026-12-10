@@ -97,6 +97,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const user = await authenticatedUser(pool, request.headers.authorization)
     return withUserScope(user, async () => ({ code: 0, data: await listDocumentsPage(pool, user.role, requestFilters(request)), message: "操作成功" }))
   })
+  add("GET", "knowledge/documents/statistics", (_request, role) => service.getDocumentStatisticsApi(role))
   add("POST", "knowledge/documents/:id/detail", (request, role) => service.getDocumentApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests", (request, role) => service.requestDocumentAccessApi(params(request).id, role))
   add("POST", "knowledge/documents/:id/access-requests/:requester/decision", (request, role) => {
@@ -109,7 +110,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     const user = await authenticatedUser(pool, request.headers.authorization)
     const id = params(request).id
     const requestedTypes = body(request).selectedTypes
-    const allowedTypes: KnowledgeType[] = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例"]
+    const allowedTypes: KnowledgeType[] = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例", "流程知识"]
     if (requestedTypes !== undefined && (!Array.isArray(requestedTypes) || requestedTypes.some(type => !allowedTypes.includes(type)))) throw new ApiError(400, "知识类型参数无效")
     const selectedTypes = requestedTypes as KnowledgeType[] | undefined
     const doc = await withUserScope(user, () => withBusinessState(pool, () => callService(async () => service.getExtractableDocumentApi(id, user.role)), user.username))

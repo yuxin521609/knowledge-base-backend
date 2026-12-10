@@ -6,6 +6,14 @@ import { scopedRoleInfo, scopedUser } from "../auth.js"
 import { tagSeedRegion } from "./seed-region.js"
 import type { ApiResponseData, Candidate, DocumentFilters, DocumentView, Factor, KnowledgeDocument, KnowledgeType, KnowledgeUnit, LibrarySummary, OperationsData, QaAnswer, QaResult, RoleCode, SampleFile, TaxonomyActionInput, TodoItem, UnitAction, UnitFilters, UnitView, UploadDocumentInput } from "./types.js"
 
+function knowledgeStatus(unit: KnowledgeUnit) { return unit.lv === 0 ? "草稿" : unit.lv === 1 ? ["c0", "c1"].includes(unit.stage) ? "地市认可" : "省公司认可" : unit.lv === 2 ? "专家认证" : "后验验证" }
+function knowledgeSource(unit: KnowledgeUnit) {
+  if (/智能问答|领导提问/.test(unit.src)) return "智能问答对"
+  if (/成果库|【成果】/.test(unit.src)) return "经验成果同步"
+  if (unit.how === "流程沉淀" || /复盘|八步法/.test(unit.src)) return "知识沉淀"
+  return unit.how === "人工录入" ? "直接录入" : "本地上传"
+}
+
 const seed = JSON.parse(readFileSync(fileURLToPath(new URL("../../seed/full.json", import.meta.url)), "utf8"))
 // 规则沿用前端原型；状态由每个请求独立加载，事务结束时统一写回 PostgreSQL。
 const requestState = new AsyncLocalStorage<{ state: MockState, actor?: string }>()
@@ -180,6 +188,13 @@ function actionsFor(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db
   return actions
 }
 
+function canAmend(unit: KnowledgeUnit, role: RoleCode, state: AccessState = db()) {
+  const own = roleInfo[role]
+  return role !== "ex" && role !== "hq" && !locked(unit, role, state) && own.lib === unit.lib
+    && (!own.city || unit.city === own.city) && ["c0", "p", "g"].includes(unit.stage)
+    && unit.lv >= 1 && !unit.returnReason && !unit.expertReviewPending && !state.expertQueue.includes(unit.id)
+}
+
 function flowStatus(unit: KnowledgeUnit) {
   const inProvince = ["p", "s", "g"].includes(unit.stage)
   const headquartersOrigin = unit.lib === "通用库" && !unit.origin
@@ -220,6 +235,7 @@ export function viewUnit(unit: KnowledgeUnit, role: RoleCode, state: AccessState
     locked: isLocked,
     accessStatus: accessStatus || "none",
     actions: actionsFor(unit, role, state)
+    , canAmend: canAmend(unit, role, state)
   }
 }
 
@@ -333,6 +349,10 @@ export function getKnowledgeUnitsApi(filters: UnitFilters) {
     if (filters.type && filters.type !== "all" && unit.type !== filters.type) return false
     if (filters.level && filters.level !== "all" && unit.lv !== Number(filters.level)) return false
     if (filters.source && filters.source !== "all" && unit.how !== filters.source) return false
+    if (filters.knowledgeStatus && filters.knowledgeStatus !== "all" && knowledgeStatus(unit) !== filters.knowledgeStatus) return false
+    if (filters.knowledgeSource && filters.knowledgeSource !== "all" && knowledgeSource(unit) !== filters.knowledgeSource) return false
+    if (filters.knowledgeStatus && filters.knowledgeStatus !== "all" && knowledgeStatus(unit) !== filters.knowledgeStatus) return false
+    if (filters.knowledgeSource && filters.knowledgeSource !== "all" && knowledgeSource(unit) !== filters.knowledgeSource) return false
     if (filters.keyword && !(unit.title + (locked(unit, filters.role) ? "" : unit.content)).includes(filters.keyword.trim())) return false
     return true
   }).map(unit => viewUnit(unit, filters.role))
@@ -375,9 +395,19 @@ export function createKnowledgeUnitApi(input: { role: RoleCode, type: KnowledgeT
   return result(viewUnit(unit, input.role))
 }
 
-export function runKnowledgeActionApi(input: { id: string, role: RoleCode, action: UnitAction, reason?: string, shareScope?: string, experts?: string[] }) {
+export function runKnowledgeActionApi(input: { id: string, role: RoleCode, action: UnitAction | "amend", reason?: string, shareScope?: string, experts?: string[] }) {
   // 统一处理知识流转、等级变化、授权申请和审计日志。
   const unit = requireUnit(input.id)
+  if (input.action === "amend") {
+    if (!canAmend(unit, input.role) || !input.reason?.trim()) throw new BusinessError("当前角色或状态不允许修改")
+    unit.versions ||= []
+    unit.versions.push({ version: unit.version || 1, content: unit.content, at: today() })
+    unit.version = (unit.version || 1) + 1
+    unit.content = input.reason.trim(); unit.lv = 1; unit.stage = roleInfo[input.role].city ? "c0" : "p"
+    unit.returnReason = ""; unit.expertReviewPending = false; unit.shareScope = ""; unit.hit = "—"
+    unit.log.push([today(), actorName(input.role), "修改后重新审核", ""])
+    save(); return result(viewUnit(unit, input.role))
+  }
   if (!visible(unit, input.role) || !actionsFor(unit, input.role).includes(input.action)) throw new BusinessError("当前角色或状态不允许此操作")
   const own = roleInfo[input.role]
   if (["reject-city", "reject-share", "certify", "reject-expert", "return-expert", "verify"].includes(input.action) && !input.reason?.trim()) throw new BusinessError("请填写处理意见或验证结果")
@@ -443,6 +473,13 @@ export function getDocumentsApi(filters: DocumentFilters) {
       && (!filters.keyword || [doc.name, doc.type, doc.lib, doc.scene, doc.by, doc.status, doc.source, doc.uploadedAt || ""].join(" ").toLowerCase().includes(filters.keyword.trim().toLowerCase()))
   }).map(doc => viewDocument(doc, filters.role))
   return result(docs)
+}
+
+export function getDocumentStatisticsApi(role: RoleCode) {
+  const docs = db().documents.filter(doc => !viewDocument(doc, role).locked)
+  const units = db().units.filter(unit => visible(unit, role))
+  const byType = [...new Set(units.map(unit => unit.type))].map(type => ({ type, count: units.filter(unit => unit.type === type).length }))
+  return result({ documents: docs.filter(doc => doc.source === "经验成果库").length, extracted: units.length, citations: units.reduce((sum, unit) => sum + unit.cites, 0), byType })
 }
 
 /** 文档列表的角色视图供业务快照和数据库分页复用。 */

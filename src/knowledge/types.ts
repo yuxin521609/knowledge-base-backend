@@ -1,5 +1,5 @@
 export type RoleCode = "fj" | "qz" | "md" | "cf" | "hq" | "ex" | "province" | "city"
-export type KnowledgeType = "事实结论" | "因素机理" | "分析方法" | "问答对" | "研判案例"
+export type KnowledgeType = "事实结论" | "因素机理" | "分析方法" | "问答对" | "研判案例" | "流程知识"
 // c0/c1：地市确认与省级审核；p：省级库；s：共享审核；g：通用库。
 export type UnitStage = "c0" | "c1" | "p" | "s" | "g"
 // 等级依次为草稿、单位认可、专家认证、后验验证。
@@ -38,6 +38,7 @@ export interface KnowledgeUnit {
 }
 
 export interface UnitView extends KnowledgeUnit {
+  canAmend?: boolean
   flowStatus: string
   locked: boolean
   accessStatus: "none" | "pending" | "granted" | "denied"
@@ -50,6 +51,8 @@ export interface UnitFilters {
   type?: string
   level?: string
   source?: string
+  knowledgeStatus?: string
+  knowledgeSource?: string
   keyword?: string
 }
 
@@ -66,7 +69,7 @@ export interface CreateUnitInput {
 export interface UnitActionInput {
   id: string
   role: RoleCode
-  action: UnitAction
+  action: UnitAction | "amend"
   reason?: string
   shareScope?: string
   experts?: string[]

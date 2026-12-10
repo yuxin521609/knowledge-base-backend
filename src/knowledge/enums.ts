@@ -27,6 +27,12 @@ export async function decodeUnitFilters(pool: Pool, filters: Record<string, stri
     if (!option) throw new ApiError(400, `${field} 枚举值无效`)
     decoded[field] = option.stored_value
   }
+  for (const field of ["knowledgeStatus", "knowledgeSource"]) {
+    if (filters[field] && filters[field] !== "all") {
+      const allowed = field === "knowledgeStatus" ? ["草稿", "地市认可", "省公司认可", "专家认证", "后验验证"] : ["直接录入", "本地上传", "经验成果同步", "智能问答对", "知识沉淀"]
+      if (!allowed.includes(filters[field])) throw new ApiError(400, `${field} 筛选值无效`)
+    }
+  }
   return decoded
 }
 

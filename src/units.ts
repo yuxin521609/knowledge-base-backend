@@ -19,7 +19,7 @@ const roleInfo = new Proxy(defaultRoleInfo as Record<RoleCode, { lib: string, ci
   get(target, role: string) { return scopedRoleInfo(role as RoleCode, target[role as RoleCode]) }
 })
 
-const knowledgeTypes = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例"] as const
+const knowledgeTypes = ["事实结论", "因素机理", "分析方法", "问答对", "研判案例", "流程知识"] as const
 
 export interface Unit {
   id: string
@@ -49,6 +49,8 @@ interface UnitFilters {
   type?: string
   level?: string
   source?: string
+  knowledgeStatus?: string
+  knowledgeSource?: string
   keyword?: string
   page?: string
   pageSize?: string
@@ -113,6 +115,16 @@ export async function listUnitsPage(pool: Pool, role: RoleCode, filters: UnitFil
   if (filters.lib === "other") where.push(`data->>'lib' <> '通用库' AND ${ownField} <> ${param(ownValue)}`)
   if (filters.level && filters.level !== "all") where.push(`data->>'lv' = ${param(filters.level)}`)
   if (filters.source && filters.source !== "all") where.push(`data->>'how' = ${param(filters.source)}`)
+  if (filters.knowledgeStatus && filters.knowledgeStatus !== "all") {
+    const status = filters.knowledgeStatus
+    const expression = "CASE WHEN data->>'lv' = '0' THEN '草稿' WHEN data->>'lv' = '1' AND data->>'stage' IN ('c0','c1') THEN '地市认可' WHEN data->>'lv' = '1' THEN '省公司认可' WHEN data->>'lv' = '2' THEN '专家认证' ELSE '后验验证' END"
+    where.push(`${expression} = ${param(status)}`)
+  }
+  if (filters.knowledgeSource && filters.knowledgeSource !== "all") {
+    const source = filters.knowledgeSource
+    const expression = "CASE WHEN data->>'src' ~ '(智能问答|领导提问)' THEN '智能问答对' WHEN data->>'src' ~ '(成果库|【成果】)' THEN '经验成果同步' WHEN data->>'how' = '流程沉淀' OR data->>'src' ~ '(复盘|八步法)' THEN '知识沉淀' WHEN data->>'how' = '人工录入' THEN '直接录入' ELSE '本地上传' END"
+    where.push(`${expression} = ${param(source)}`)
+  }
   const keyword = filters.keyword?.trim()
   if (keyword) {
     const accessPrefix = user?.role === role && (role === "province" || role === "city") ? user.organizationCode : role
