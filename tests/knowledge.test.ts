@@ -49,7 +49,7 @@ test("Excel 原文可解析，并将其送入 AI 接口生成候选", async () =
 })
 import { paginate, parsePage } from "../src/knowledge/pagination.js"
 import { askQuestionApi, createKnowledgeUnitApi, decideDocumentAccessApi, getDocumentApi, getDocumentsApi, getExtractableDocumentApi, getKnowledgeUnitApi, getKnowledgeUnitsApi, getTodosApi, initialState, requestDocumentAccessApi, runKnowledgeActionApi, startExtractionApi, syncPublishedDocumentsApi, uploadDocumentApi, withRequestState } from "../src/knowledge/service.js"
-import { completeExtractionApi, getOperationsApi, getOverviewApi, manageTaxonomyApi, resolveTagApi, reviewCandidateApi, runQaActionApi } from "../src/knowledge/service.js"
+import { completeExtractionApi, getOperationsApi, getOverviewApi, getPermissionsApi, manageTaxonomyApi, resolveTagApi, reviewCandidateApi, revokePermissionUserApi, runQaActionApi, savePermissionUserApi, togglePermissionApi } from "../src/knowledge/service.js"
 
 test("问答入库保存省市归属，不能绕过可见性和引用权限", async () => {
   const state = initialState()
@@ -582,4 +582,25 @@ test("旧版已认证的人工知识进入省级复核，认可后不重复出�
     await runKnowledgeActionApi({ id: unit.id, role: "fj", action: "accept-expert" })
     assert.equal((await getTodosApi("fj")).data.some(todo => todo.sourceId === unit.id), false)
   })
+})
+
+test("权限管理只允许总部修改并记录审计，其他账号只能查看自己的角色", async () => {
+  const state = initialState()
+  await withUserScope({ id: "hq", username: "admin", role: "hq", organizationCode: "HQ", organizationName: "国网总部", provinceCode: "HQ", provinceName: "国网总部" }, () => withRequestState(state, async () => {
+    const initial = (await getPermissionsApi("hq")).data
+    assert.equal(initial.roles.length, 5)
+    const changed = (await togglePermissionApi("hq", "hq_ops", "funcs", "全平台查看")).data
+    assert.equal(changed.roles.find(role => role.id === "hq_ops")?.funcs.includes("全平台查看"), true)
+    const saved = (await savePermissionUserApi("hq", { id: "u-new", name: "测试账号", org: "福建省公司", role: "prov", until: "长期", status: "生效", reason: "岗位调整" })).data
+    assert.equal(saved.users.some(user => user.id === "u-new"), true)
+    const revoked = (await revokePermissionUserApi("hq", "u-new")).data
+    assert.equal(revoked.users.some(user => user.id === "u-new"), false)
+    assert.equal(revoked.audit.length, 3)
+  }) )
+  await withUserScope({ id: "fj", username: "fj-user", role: "fj", organizationCode: "FJ", organizationName: "福建", provinceCode: "FJ", provinceName: "福建" }, () => withRequestState(state, async () => {
+    const own = (await getPermissionsApi("fj")).data
+    assert.deepEqual(own.roles.map(role => role.id), ["prov"])
+    assert.throws(() => togglePermissionApi("fj", "prov", "funcs", "知识"), /仅总部/)
+    assert.equal(own.audit.length, 0)
+  }))
 })

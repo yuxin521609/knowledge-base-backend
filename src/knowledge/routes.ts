@@ -9,7 +9,7 @@ import { aiConfigured, extractCandidatesWithAi, extractDocumentText } from "./ai
 import { paginate, parsePage } from "./pagination.js"
 import * as service from "./service.js"
 import { withBusinessState } from "./storage.js"
-import type { ApiResponseData, CreateUnitInput, KnowledgeRule, KnowledgeType, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
+import type { ApiResponseData, CreateUnitInput, KnowledgeRule, KnowledgeType, PermissionUser, QaActionInput, TaxonomyActionInput, UnitActionInput } from "./types.js"
 
 type Method = "GET" | "POST"
 type Handler = (request: FastifyRequest, role: RoleCode, client: PoolClient) => Promise<ApiResponseData<unknown>>
@@ -54,6 +54,11 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
       const user = await authenticatedUser(pool, request.headers.authorization)
       return withUserScope(user, () => withBusinessState(pool, client => callService(() => handler(request, user.role, client)), user.username))
     } })
+  }
+
+  async function permissionUsers(client: PoolClient): Promise<PermissionUser[]> {
+    const { rows } = await client.query<{ id: string, username: string, role: RoleCode, organizationName: string }>(`SELECT u.id::text, u.username, u.role, o.name AS "organizationName" FROM users u JOIN organizations o ON o.code = u.organization_code ORDER BY u.created_at, u.id`)
+    return rows.map(row => ({ id: row.id, username: row.username, name: row.username, org: row.organizationName, role: row.role === "hq" ? "hq_ops" : row.role === "ex" ? "expert" : ["qz", "cf", "city"].includes(row.role) ? "city" : "prov", until: "长期", status: "生效" }))
   }
 
   add("GET", "knowledge/overview", async (_request, role) => {
@@ -174,6 +179,19 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   })
   add("POST", "knowledge/operations/tasks/:id/run", (request, role) => service.runOperationTaskApi(params(request).id, role))
   add("POST", "knowledge/factors/list-page", async request => pageResponse((await service.getFactorsApi()).data, requestFilters(request)))
+
+  add("GET", "knowledge/permissions", async (_request, role, client) => service.getPermissionsApi(role, await permissionUsers(client)))
+  add("POST", "knowledge/permissions/toggle", async (request, role, client) => {
+    const input = body(request)
+    if (typeof input.roleId !== "string" || typeof input.group !== "string" || typeof input.label !== "string") throw new ApiError(400, "权限变更参数无效")
+    return service.togglePermissionApi(role, input.roleId, input.group as "funcs" | "libs" | "orgs" | "flows", input.label, await permissionUsers(client))
+  })
+  add("POST", "knowledge/permissions/users/save", async (request, role, client) => service.savePermissionUserApi(role, body(request) as never, await permissionUsers(client)))
+  add("POST", "knowledge/permissions/users/revoke", async (request, role, client) => {
+    const id = body(request).id
+    if (typeof id !== "string" || !id) throw new ApiError(400, "授权记录参数无效")
+    return service.revokePermissionUserApi(role, id, await permissionUsers(client))
+  })
 
   // 真正的上传内容与文档元数据在同一数据库事务提交。
   app.post("/api/knowledge/documents/upload", async (request) => {

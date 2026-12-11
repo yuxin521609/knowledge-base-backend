@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { scopedRoleInfo, scopedUser } from "../auth.js"
 import { tagSeedRegion } from "./seed-region.js"
-import type { ApiResponseData, Candidate, DocumentFilters, DocumentView, Factor, KnowledgeDocument, KnowledgeType, KnowledgeUnit, LibrarySummary, OperationsData, QaAnswer, QaResult, RoleCode, SampleFile, TaxonomyActionInput, TodoItem, UnitAction, UnitFilters, UnitView, UploadDocumentInput } from "./types.js"
+import type { ApiResponseData, Candidate, DocumentFilters, DocumentView, Factor, KnowledgeDocument, KnowledgeType, KnowledgeUnit, LibrarySummary, OperationsData, PermissionData, PermissionRole, PermissionUser, QaAnswer, QaResult, RoleCode, SampleFile, TaxonomyActionInput, TodoItem, UnitAction, UnitFilters, UnitView, UploadDocumentInput } from "./types.js"
 
 function knowledgeStatus(unit: KnowledgeUnit) { return unit.lv === 0 ? "草稿" : unit.lv === 1 ? ["c0", "c1"].includes(unit.stage) ? "地市认可" : "省公司认可" : unit.lv === 2 ? "专家认证" : "后验验证" }
 function knowledgeSource(unit: KnowledgeUnit) {
@@ -33,6 +33,27 @@ const roleInfo = new Proxy(defaultRoleInfo as Record<RoleCode, { lib: string, ci
   get(target, role: string) { return scopedRoleInfo(role as RoleCode, target[role as RoleCode]) }
 })
 
+const permissionItems = {
+  funcs: ["智能问答", "知识", "文档库", "待办", "运营", "规则库", "分析工具箱", "分类与标签", "权限管理", "全平台查看"],
+  libs: ["通用库·上传", "通用库·维护", "通用库·只读", "省知识库·上传", "省知识库·维护", "省知识库·只读"],
+  orgs: ["总部", "省公司", "地市公司", "专家组"],
+  flows: ["地市录入", "地市确认", "省级审核", "专家认证", "入省级库", "后验验证", "申请共享", "总部审核", "入通用库"]
+} as const
+
+const defaultPermissionRoles: PermissionRole[] = [
+  { id: "hq_admin", name: "总部超级管理员", type: "内置", fixed: true, desc: "只负责权限管理，不参与业务流转；不可删除、不可停用", funcs: ["智能问答", "知识", "文档库", "待办", "运营", "权限管理"], libs: ["通用库·只读", "省知识库·只读"], orgs: ["总部"], flows: [] },
+  { id: "hq_ops", name: "总部知识运营", type: "内置", desc: "维护通用库与统一分类，审核全网共享申请", funcs: ["智能问答", "知识", "文档库", "待办", "运营", "分类与标签", "权限管理"], libs: ["通用库·上传", "通用库·维护", "通用库·只读", "省知识库·只读"], orgs: ["总部"], flows: ["后验验证", "总部审核", "入通用库"] },
+  { id: "prov", name: "省公司分析专责", type: "内置", desc: "维护本省库、审核地市提交、处理授权与共享申请", funcs: ["智能问答", "知识", "文档库", "待办", "运营"], libs: ["通用库·只读", "省知识库·上传", "省知识库·维护", "省知识库·只读"], orgs: ["省公司", "地市公司"], flows: ["省级审核", "入省级库", "申请共享"] },
+  { id: "city", name: "地市公司分析专责", type: "内置", desc: "上传并确认本市知识，提交省级审核", funcs: ["智能问答", "知识", "文档库", "待办", "运营"], libs: ["通用库·只读", "省知识库·上传", "省知识库·只读"], orgs: ["地市公司"], flows: ["地市录入", "地市确认"] },
+  { id: "expert", name: "柔性专家", type: "内置", desc: "认证知识、提修改意见、被 @ 后给出因素区间", funcs: ["智能问答", "待办"], libs: ["通用库·只读", "省知识库·只读"], orgs: ["专家组"], flows: ["专家认证"] }
+]
+
+const permissionRoleFor = (role: RoleCode) => role === "hq" ? "hq_ops" : role === "ex" ? "expert" : ["qz", "cf", "city"].includes(role) ? "city" : "prov"
+
+function defaultPermissionData(): PermissionData {
+  return { roles: structuredClone(defaultPermissionRoles), users: [], audit: [], revokedUsers: [] }
+}
+
 export interface MockState {
   units: KnowledgeUnit[]
   documents: KnowledgeDocument[]
@@ -52,6 +73,7 @@ export interface MockState {
   typeTemplates: Record<string, KnowledgeType[]>
   taxonomyVersions: string[]
   typeRequests: { name: string, unit: string, status: string }[]
+  permissions: PermissionData
 }
 
 export function initialState(): MockState {
@@ -74,6 +96,7 @@ export function initialState(): MockState {
     typeTemplates: { "常规报告": ["研判案例", "事实结论"], "专题报告": ["分析方法", "因素机理"], "领导问答": ["问答对"], "常态分析": ["因素机理"] },
     taxonomyVersions: ["v2.4 · 2026-11-08 · 统一分类与抽取模板更新"],
     typeRequests: [],
+    permissions: defaultPermissionData(),
   }
 }
 
@@ -97,6 +120,70 @@ function save() {
 
 function result<T>(data: T): Promise<ApiResponseData<T>> {
   return Promise.resolve({ code: 0, data, message: "操作成功" })
+}
+
+function permissionsState() {
+  const state = db()
+  state.permissions ||= defaultPermissionData()
+  state.permissions.revokedUsers ||= []
+  return state.permissions
+}
+
+function permissionRoleLabel(role: RoleCode) {
+  return permissionRoleFor(role) === "hq_ops" ? "国网总部·知识运营组" : permissionRoleFor(role) === "prov" ? "省公司·分析专责" : permissionRoleFor(role) === "city" ? "地市公司·分析专责" : "柔性专家"
+}
+
+function permissionUserForCurrentRole(role: RoleCode): PermissionUser {
+  const user = scopedUser()
+  return { id: user?.id || `role-${role}`, username: user?.username, name: user?.username || roleInfo[role].name, org: user?.organizationName || permissionRoleLabel(role), role: permissionRoleFor(role), until: "长期", status: "生效" }
+}
+
+export function getPermissionsApi(role: RoleCode, knownUsers: PermissionUser[] = []) {
+  const permissions = permissionsState()
+  const ownRole = permissionRoleFor(role)
+  const current = role === "hq" ? knownUsers : [permissionUserForCurrentRole(role)]
+  const users = role === "hq" ? [...knownUsers, ...permissions.users] : current
+  const uniqueUsers = [...new Map(users.map(user => [user.id, user])).values()].filter(user => !permissions.revokedUsers?.includes(user.id))
+  const roles = role === "hq" ? permissions.roles : permissions.roles.filter(item => item.id === ownRole)
+  return result({ roles: structuredClone(roles), users: structuredClone(uniqueUsers), audit: role === "hq" ? structuredClone(permissions.audit) : [], revokedUsers: structuredClone(permissions.revokedUsers || []) })
+}
+
+export function togglePermissionApi(role: RoleCode, roleId: string, group: keyof typeof permissionItems, label: string, knownUsers: PermissionUser[] = []) {
+  if (role !== "hq") throw new BusinessError("仅总部可修改权限配置")
+  const permissions = permissionsState()
+  const target = permissions.roles.find(item => item.id === roleId)
+  if (!target || !(group in permissionItems) || !(permissionItems[group] as readonly string[]).includes(label)) throw new BusinessError("角色或权限项不存在")
+  const list = target[group]
+  const index = list.indexOf(label)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(label)
+  permissions.audit.unshift({ time: new Date().toISOString().slice(0, 16).replace("T", " "), by: actorName(role), act: index >= 0 ? "取消权限项" : "勾选权限项", change: `${target.name} · ${label}`, reason: "角色模板调整" })
+  return getPermissionsApi(role, knownUsers)
+}
+
+export function savePermissionUserApi(role: RoleCode, user: PermissionUser & { reason?: string }, knownUsers: PermissionUser[] = []) {
+  if (role !== "hq") throw new BusinessError("仅总部可维护人员授权")
+  if (!user.name?.trim() || !user.org?.trim() || !user.role || !["hq_ops", "prov", "city", "expert"].includes(user.role)) throw new BusinessError("人员授权参数无效")
+  const permissions = permissionsState()
+  const id = user.id?.trim() || `permission-${randomUUID()}`
+  const row: PermissionUser = { id, username: user.username?.trim(), name: user.name.trim(), org: user.org.trim(), role: user.role, until: user.until?.trim() || "长期", status: "生效" }
+  const index = permissions.users.findIndex(item => item.id === id)
+  if (index >= 0) permissions.users[index] = row
+  else permissions.users.unshift(row)
+  permissions.revokedUsers = (permissions.revokedUsers || []).filter(item => item !== id)
+  permissions.audit.unshift({ time: new Date().toISOString().slice(0, 16).replace("T", " "), by: actorName(role), act: index >= 0 ? "修改授权" : "分配角色", change: `${row.name} · ${row.role}`, reason: user.reason?.trim() || "—" })
+  return getPermissionsApi(role, knownUsers)
+}
+
+export function revokePermissionUserApi(role: RoleCode, id: string, knownUsers: PermissionUser[] = []) {
+  if (role !== "hq") throw new BusinessError("仅总部可维护人员授权")
+  const permissions = permissionsState()
+  const user = [...permissions.users, ...knownUsers].find(item => item.id === id)
+  if (!user) throw new BusinessError("授权记录不存在")
+  permissions.users = permissions.users.filter(item => item.id !== id)
+  permissions.revokedUsers = [...new Set([...(permissions.revokedUsers || []), id])]
+  permissions.audit.unshift({ time: new Date().toISOString().slice(0, 16).replace("T", " "), by: actorName(role), act: "收回授权", change: `${user.name} · ${user.role}`, reason: "岗位调整" })
+  return getPermissionsApi(role, knownUsers)
 }
 
 function today() {

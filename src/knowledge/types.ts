@@ -45,6 +45,43 @@ export interface UnitView extends KnowledgeUnit {
   actions: UnitAction[]
 }
 
+export interface PermissionRole {
+  id: string
+  name: string
+  type: string
+  desc: string
+  fixed?: boolean
+  funcs: string[]
+  libs: string[]
+  orgs: string[]
+  flows: string[]
+}
+
+export interface PermissionUser {
+  id: string
+  username?: string
+  name: string
+  org: string
+  role: string
+  until: string
+  status: string
+}
+
+export interface PermissionAudit {
+  time: string
+  by: string
+  act: string
+  change: string
+  reason: string
+}
+
+export interface PermissionData {
+  roles: PermissionRole[]
+  users: PermissionUser[]
+  audit: PermissionAudit[]
+  revokedUsers?: string[]
+}
+
 export interface UnitFilters {
   role: RoleCode
   lib?: "all" | "pub" | "mine" | "other"
