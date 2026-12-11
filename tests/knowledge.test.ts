@@ -371,6 +371,32 @@ test("带筛选参数的列表只接受 POST，并从请求体读取分页条件
   }
 })
 
+test("修改省级知识后自动重新进入专家审核待办，地市知识回到地市确认", async () => {
+  const state = initialState()
+  await withRequestState(state, async () => {
+    const unit = (await createKnowledgeUnitApi({ role: "fj", type: "研判案例", title: "修改重审测试", content: "原始正文", src: "人工录入", scope: "福建" })).data
+    const amended = (await runKnowledgeActionApi({ id: unit.id, role: "fj", action: "amend", reason: "修订后的正文" })).data
+    assert.equal(amended.content, "修订后的正文")
+    assert.equal(amended.version, 2)
+    assert.equal(amended.versions?.length, 1)
+    assert.equal(amended.versions?.[0]?.content, "原始正文")
+    assert.equal(amended.lv, 1)
+    assert.equal(amended.stage, "p")
+    assert.equal(amended.canAmend, false)
+    assert(state.expertQueue.includes(unit.id))
+    assert((await getTodosApi("ex")).data.some(todo => todo.sourceId === unit.id))
+    assert(!(await getKnowledgeUnitApi(unit.id, "fj")).data.actions.includes("request-expert"))
+    assert.throws(() => runKnowledgeActionApi({ id: unit.id, role: "fj", action: "amend", reason: "再次修改" }), /不允许修改/)
+    assert.throws(() => runKnowledgeActionApi({ id: unit.id, role: "md", action: "amend", reason: "跨省修改" }), /不允许修改/)
+
+    const cityUnit = (await createKnowledgeUnitApi({ role: "qz", type: "研判案例", title: "地市修改测试", content: "地市初稿", src: "人工录入", scope: "泉州" })).data
+    const cityAmended = (await runKnowledgeActionApi({ id: cityUnit.id, role: "qz", action: "amend", reason: "地市修订稿" })).data
+    assert.equal(cityAmended.stage, "c0")
+    assert.equal(cityAmended.canAmend, true)
+    assert((await getTodosApi("qz")).data.some(todo => todo.sourceId === cityUnit.id))
+  })
+})
+
 test("列表页码默认 1/10，支持 20 和 50 条，越界参数拒绝，末页如实返回总数", () => {
   const items = Array.from({ length: 23 }, (_, index) => index + 1)
   assert.deepEqual(parsePage({}), { page: 1, pageSize: 10, offset: 0 })

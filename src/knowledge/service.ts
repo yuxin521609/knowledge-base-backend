@@ -405,7 +405,9 @@ export function runKnowledgeActionApi(input: { id: string, role: RoleCode, actio
     unit.version = (unit.version || 1) + 1
     unit.content = input.reason.trim(); unit.lv = 1; unit.stage = roleInfo[input.role].city ? "c0" : "p"
     unit.returnReason = ""; unit.expertReviewPending = false; unit.shareScope = ""; unit.hit = "—"
-    unit.log.push([today(), actorName(input.role), "修改后重新审核", ""])
+    // 省级库知识修改后自动重新提请专家认证，直接进入专家审核待办；地市知识回到地市确认。
+    if (!unit.city && !db().expertQueue.includes(unit.id)) db().expertQueue.push(unit.id)
+    unit.log.push([today(), actorName(input.role), "修改后重新审核", unit.city ? "回到地市确认" : "重新提请专家认证"])
     save(); return result(viewUnit(unit, input.role))
   }
   if (!visible(unit, input.role) || !actionsFor(unit, input.role).includes(input.action)) throw new BusinessError("当前角色或状态不允许此操作")
@@ -639,7 +641,13 @@ export function askQuestionApi(question: string, role: RoleCode) {
   // 根据原型样例关键词返回相似问答、生成回答或无匹配结果。
   const text = question.trim()
   if (!text) throw new BusinessError("请输入问题")
-  const key = /关税/.test(text) ? "a2" : /农排|灌溉/.test(text) ? "a4" : /空调|度夏/.test(text) ? "a3" : /回落|增速|为什么/.test(text) ? "a1" : ""
+  const key = /关税/.test(text) ? "a2"
+    : /农排|灌溉/.test(text) ? "a4"
+    : /空调|度夏/.test(text) ? "a3"
+    : /高载能|限产/.test(text) ? "a5"
+    : /机井|提水|井灌/.test(text) ? "a6"
+    : /鞋服|复工|减产/.test(text) ? "a7"
+    : /回落|增速|为什么/.test(text) ? "a1" : ""
   const query = text.toLowerCase()
   const matches = db().units
     .filter(unit => visible(unit, role) && (unit.title.toLowerCase().includes(query) || (!locked(unit, role) && unit.content.toLowerCase().includes(query))))
@@ -649,7 +657,7 @@ export function askQuestionApi(question: string, role: RoleCode) {
   if (matches.length && !seed.questions.includes(text)) return result<QaResult>({ kind: "similar", question: text, matchedUnit: matches[0], matchedUnits: matches, references: [] })
   if (!key) return result<QaResult>({ kind: "none", question: text, references: [] })
   const answer = (seed.answers as unknown as Record<string, QaAnswer>)[key]
-  const matchedId = ({ a2: "Q1", a3: "Q2", a4: "Q3" } as Record<string, string>)[key]
+  const matchedId = ({ a2: "Q1", a3: "Q2", a4: "Q3", a5: "Q4", a6: "M3", a7: "Z1" } as Record<string, string>)[key]
   if (key === "a4" && !db().units.some(item => item.id === "Q3SIM76")) {
     db().units.push({ ...structuredClone(requireUnit("Q3")), id: "Q3SIM76", title: "赤峰农排用电提前开机是什么原因？", content: "标准回答：赤峰 4 月降水偏少、墒情低于 55% 的天数比常年多约 5 天，机井提前开机；赤峰复盘显示干旱年份灌溉持续约 9 天，高于规则默认 7 天。\n所用：农排开机规则、墒情站数据、赤峰 5 月复盘", cites: 1 })
     save()
