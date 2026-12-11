@@ -57,8 +57,8 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
   }
 
   async function permissionUsers(client: PoolClient): Promise<PermissionUser[]> {
-    const { rows } = await client.query<{ id: string, username: string, role: RoleCode, organizationName: string }>(`SELECT u.id::text, u.username, u.role, o.name AS "organizationName" FROM users u JOIN organizations o ON o.code = u.organization_code ORDER BY u.created_at, u.id`)
-    return rows.map(row => ({ id: row.id, username: row.username, name: row.username, org: row.organizationName, role: row.role === "hq" ? "hq_ops" : row.role === "ex" ? "expert" : ["qz", "cf", "city"].includes(row.role) ? "city" : "prov", until: "长期", status: "生效" }))
+    const { rows } = await client.query<{ id: string, username: string, role: RoleCode, organizationName: string, permissionStatus: string, permissionUntil: string | null }>(`SELECT u.id::text, u.username, u.role, o.name AS "organizationName", u.permission_status AS "permissionStatus", u.permission_until::text AS "permissionUntil" FROM users u JOIN organizations o ON o.code = u.organization_code ORDER BY u.created_at, u.id`)
+    return rows.map(row => ({ id: row.id, username: row.username, name: row.username, org: row.organizationName, role: row.role === "hq" ? "hq_ops" : row.role === "ex" ? "expert" : ["qz", "cf", "city"].includes(row.role) ? "city" : "prov", until: row.permissionUntil || "长期", status: row.permissionStatus || "生效" }))
   }
 
   add("GET", "knowledge/overview", async (_request, role) => {
@@ -186,11 +186,24 @@ export function registerKnowledgeRoutes(app: FastifyInstance, pool: Pool) {
     if (typeof input.roleId !== "string" || typeof input.group !== "string" || typeof input.label !== "string") throw new ApiError(400, "权限变更参数无效")
     return service.togglePermissionApi(role, input.roleId, input.group as "funcs" | "libs" | "orgs" | "flows", input.label, await permissionUsers(client))
   })
-  add("POST", "knowledge/permissions/users/save", async (request, role, client) => service.savePermissionUserApi(role, body(request) as never, await permissionUsers(client)))
+  add("POST", "knowledge/permissions/users/save", async (request, role, client) => {
+    const input = body(request)
+    const result = await service.savePermissionUserApi(role, input as never, await permissionUsers(client))
+    if (typeof input.id === "string" && /^\d+$/.test(input.id)) {
+      const until = typeof input.until === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.until) ? input.until : null
+      await client.query("UPDATE users SET permission_status = '生效', permission_until = $1 WHERE id = $2", [until, input.id])
+    }
+    return result
+  })
   add("POST", "knowledge/permissions/users/revoke", async (request, role, client) => {
     const id = body(request).id
     if (typeof id !== "string" || !id) throw new ApiError(400, "授权记录参数无效")
-    return service.revokePermissionUserApi(role, id, await permissionUsers(client))
+    const result = await service.revokePermissionUserApi(role, id, await permissionUsers(client))
+    if (/^\d+$/.test(id)) {
+      await client.query("UPDATE users SET permission_status = '停用' WHERE id = $1", [id])
+      await client.query("DELETE FROM sessions WHERE user_id = $1", [id])
+    }
+    return result
   })
 
   // 真正的上传内容与文档元数据在同一数据库事务提交。

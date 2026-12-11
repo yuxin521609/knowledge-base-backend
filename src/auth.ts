@@ -56,10 +56,10 @@ function tokenHash(token: string) {
 /** 登录后只把 Token 摘要写进数据库，原始 Token 仅返回给客户端。 */
 export async function login(pool: Pool, username: string, password: string) {
   const { rows } = await pool.query<User & { password_hash: string }>(
-    `SELECT ${userColumns}, u.password_hash FROM users u JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE u.username = $1`, [username]
+    `SELECT ${userColumns}, u.password_hash, u.permission_status AS "permissionStatus", u.permission_until AS "permissionUntil" FROM users u JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE u.username = $1`, [username]
   )
-  const account = rows[0]
-  if (!account || !verifyPassword(password, account.password_hash)) throw new ApiError(401, "用户名或密码错误")
+  const account = rows[0] as (User & { password_hash: string, permissionStatus?: string, permissionUntil?: string | null }) | undefined
+  if (!account || account.permissionStatus === "停用" || (account.permissionUntil && new Date(account.permissionUntil) < new Date(new Date().toISOString().slice(0, 10))) || !verifyPassword(password, account.password_hash)) throw new ApiError(401, "用户未授权或用户名、密码错误")
 
   const token = randomBytes(32).toString("base64url")
   await pool.query(
@@ -75,7 +75,7 @@ export async function authenticatedUser(pool: Pool, authorization?: string): Pro
   if (!authorization?.startsWith("Bearer ")) throw new ApiError(401, "请先登录")
   const token = authorization.slice(7)
   const { rows } = await pool.query<User>(
-    `SELECT ${userColumns} FROM sessions s JOIN users u ON u.id = s.user_id JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE s.token_hash = $1 AND s.expires_at > now()`,
+    `SELECT ${userColumns} FROM sessions s JOIN users u ON u.id = s.user_id JOIN organizations o ON o.code = u.organization_code LEFT JOIN organizations p ON p.code = o.parent_code WHERE s.token_hash = $1 AND s.expires_at > now() AND u.permission_status = '生效' AND (u.permission_until IS NULL OR u.permission_until >= CURRENT_DATE)`,
     [tokenHash(token)]
   )
   if (!rows[0]) throw new ApiError(401, "登录已过期")
